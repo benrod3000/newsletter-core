@@ -1,0 +1,59 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { NextRequest } from "next/server";
+const { db } = vi.hoisted(() => ({ db: vi.fn() }));
+vi.mock("@/lib/supabase", () => ({ getSupabaseClient: db }));
+vi.mock("@/lib/logger", () => ({ logWarn: vi.fn() }));
+import { POST } from "../../../app/api/webhooks/sendgrid/route";
+
+const event = { email: "test@example.com", event: "bounce", timestamp: 1796083200, campaign_id: "c1", subscriber_id: "s1", sg_event_id: "event1" };
+function request(events: unknown, secret = "test-secret") {
+  return new Request("https://example.com/webhook", { method:"POST", headers:{"x-webhook-secret":secret}, body:JSON.stringify(events) }) as NextRequest;
+}
+function setup(subscriber: unknown = {id:"s1",workspace_id:"w1"}, writeError = false) {
+  const campaign = { select:vi.fn().mockReturnThis(), eq:vi.fn().mockReturnThis(), maybeSingle:vi.fn().mockResolvedValue({data:{workspace_id:"w1"},error:null}) };
+  const read = {select:vi.fn().mockReturnThis(),eq:vi.fn().mockReturnThis(),maybeSingle:vi.fn().mockResolvedValue({data:subscriber,error:null})};
+  const write = {eq:vi.fn().mockReturnThis(),then(resolve: (v: unknown)=>unknown) { return Promise.resolve(resolve({error:writeError?{message:"failed"}:null})); }};
+  const update = vi.fn().mockReturnValue(write);
+  const upsert = vi.fn().mockResolvedValue({error:null});
+  db.mockReturnValue({from:vi.fn((table:string)=>table==="campaigns"?campaign:table==="campaign_events"?{upsert}:{...read,update})});
+  return {read,write,update,upsert};
+}
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.stubEnv("SENDGRID_WEBHOOK_SECRET","test-secret");
+  vi.stubEnv("SENDGRID_WEBHOOK_PUBLIC_KEY","");
+});
+describe("SendGrid webhook route", () => {
+  it("rejects invalid authentication before querying the database", async () => {
+    expect((await POST(request([event],"bad"))).status).toBe(401);
+    expect(db).not.toHaveBeenCalled();
+  });
+  it("requires email, workspace and subscriber ID to agree", async () => {
+    const {read,update,upsert} = setup(null);
+    const response = await POST(request([event]));
+    expect(response.status).toBe(200);
+    expect(read.eq).toHaveBeenCalledWith("email",event.email);
+    expect(read.eq).toHaveBeenCalledWith("workspace_id","w1");
+    expect(read.eq).toHaveBeenCalledWith("id","s1");
+    expect(update).not.toHaveBeenCalled();
+    expect(upsert).not.toHaveBeenCalled();
+  });
+  it("returns a retryable failure rather than acknowledging a failed suppression", async () => {
+    const {upsert}=setup(undefined,true);
+    expect((await POST(request([event]))).status).toBe(503);
+    expect(upsert).not.toHaveBeenCalled();
+  });
+  it("uses the same stored event ID for duplicate deliveries", async () => {
+    const {upsert}=setup();
+    expect((await POST(request([event,event]))).status).toBe(200);
+    expect(upsert).toHaveBeenCalledTimes(2);
+    expect(upsert.mock.calls[0][0].id).toBe(upsert.mock.calls[1][0].id);
+    expect(upsert.mock.calls[0][1]).toEqual({onConflict:"id",ignoreDuplicates:true});
+  });
+  it("skips address-only events without an explicit tenant identity", async () => {
+    const {update,upsert}=setup();
+    expect((await POST(request([{...event,campaign_id:undefined,subscriber_id:undefined}]))).status).toBe(200);
+    expect(update).not.toHaveBeenCalled();
+    expect(upsert).not.toHaveBeenCalled();
+  });
+});
