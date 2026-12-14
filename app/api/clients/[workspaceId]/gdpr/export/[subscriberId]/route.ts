@@ -69,11 +69,19 @@ export const GET = withWorkspace<{ workspaceId: string; subscriberId: string }>(
           subscriberId,
           table: name,
         });
+        return NextResponse.json({ error: "Export failed; no partial export returned" }, { status: 500 });
       }
     }
 
     return NextResponse.json({
       exported_at: new Date().toISOString(),
+      // Explicitly flag potentially truncated categories until full pagination is implemented.
+      potentially_truncated: [
+        ...(eventsRes.data?.length === 500 ? ["campaigns"] : []),
+        ...(tagsRes.data?.length === 100 ? ["tags"] : []),
+        ...(notesRes.data?.length === 100 ? ["notes"] : []),
+        ...(membershipsRes.data?.length === 50 ? ["list_memberships"] : []),
+      ],
       subscriber,
       campaigns: eventsRes.data ?? [],
       tags: tagsRes.data ?? [],
