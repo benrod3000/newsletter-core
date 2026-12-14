@@ -217,6 +217,7 @@ async function reconcileStaleCampaigns(supabase: ReturnType<typeof getSupabaseCl
       .eq("workspace_id", campaign.workspace_id).order("started_at", { ascending: false })
       .limit(1).maybeSingle();
     if (jobError) { logError(jobError, { scope: "recover.staleJob" }); continue; }
+    if (!campaign.last_sent_at) continue; // Legacy claim: require manual review.
     const currentJob = job && belongsToAttempt(job.started_at, campaign.last_sent_at) ? job : null;
     if (currentJob?.status === "sending") continue;
     const outcome = currentJob
