@@ -9,13 +9,23 @@ CREATE TABLE campaigns (id uuid PRIMARY KEY);
 CREATE TABLE campaign_jobs (id uuid PRIMARY KEY);
 CREATE TABLE subscribers (id uuid PRIMARY KEY, workspace_id uuid, email text, unsubscribe_token text, first_name text, last_name text, date_of_birth text, phone_number text, country text, region text, city text, timezone text, suppressed boolean, consent_email_marketing boolean, sms_consent boolean);
 CREATE TABLE campaign_job_recipients (job_id uuid, subscriber_id uuid, workspace_id uuid, status text DEFAULT 'pending', error text, updated_at timestamptz, claimed_at timestamptz, attempts integer DEFAULT 0, PRIMARY KEY(job_id, subscriber_id));
+-- Minimal pre-existing RPC fixtures; full-schema CI checks real definitions.
+CREATE FUNCTION public.campaign_audience(uuid,text,uuid,text,text[],text[],double precision,double precision,double precision,text) RETURNS integer LANGUAGE sql SECURITY DEFINER AS 'SELECT 0';
+GRANT EXECUTE ON FUNCTION public.campaign_audience(uuid,text,uuid,text,text[],text[],double precision,double precision,double precision,text) TO anon, authenticated;
+CREATE FUNCTION public.enqueue_campaign_recipients(uuid,uuid,text,uuid,text,text[],text[],double precision,double precision,double precision,text) RETURNS integer LANGUAGE sql SECURITY DEFINER AS 'SELECT 0';
+GRANT EXECUTE ON FUNCTION public.enqueue_campaign_recipients(uuid,uuid,text,uuid,text,text[],text[],double precision,double precision,double precision,text) TO anon, authenticated;
+CREATE FUNCTION public.defer_campaign_recipients(uuid,uuid[]) RETURNS integer LANGUAGE sql SECURITY DEFINER AS 'SELECT 0';
+GRANT EXECUTE ON FUNCTION public.defer_campaign_recipients(uuid,uuid[]) TO anon, authenticated;
 SQL
 psql -v ON_ERROR_STOP=1 -f supabase/migrations/084_delivery_integrity.sql
 psql -v ON_ERROR_STOP=1 <<'SQL'
 INSERT INTO campaign_jobs VALUES ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000002','{"subject":"original"}');
 INSERT INTO subscribers (id,workspace_id,email,suppressed,consent_email_marketing,sms_consent) VALUES ('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000004','fake@example.invalid',false,true,true);
 INSERT INTO campaign_job_recipients (job_id,subscriber_id,workspace_id) VALUES ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000004');
-DO $$ BEGIN
+DO $ BEGIN
+  IF has_function_privilege('anon','public.campaign_audience(uuid,text,uuid,text,text[],text[],double precision,double precision,double precision,text)','EXECUTE') OR has_function_privilege('authenticated','public.campaign_audience(uuid,text,uuid,text,text[],text[],double precision,double precision,double precision,text)','EXECUTE') OR NOT has_function_privilege('service_role','public.campaign_audience(uuid,text,uuid,text,text[],text[],double precision,double precision,double precision,text)','EXECUTE') THEN RAISE EXCEPTION 'incorrect RPC grants: campaign_audience(uuid,text,uuid,text,text[],text[],double precision,double precision,double precision,text)'; END IF;
+  IF has_function_privilege('anon','public.enqueue_campaign_recipients(uuid,uuid,text,uuid,text,text[],text[],double precision,double precision,double precision,text)','EXECUTE') OR has_function_privilege('authenticated','public.enqueue_campaign_recipients(uuid,uuid,text,uuid,text,text[],text[],double precision,double precision,double precision,text)','EXECUTE') OR NOT has_function_privilege('service_role','public.enqueue_campaign_recipients(uuid,uuid,text,uuid,text,text[],text[],double precision,double precision,double precision,text)','EXECUTE') THEN RAISE EXCEPTION 'incorrect RPC grants: enqueue_campaign_recipients(uuid,uuid,text,uuid,text,text[],text[],double precision,double precision,double precision,text)'; END IF;
+  IF has_function_privilege('anon','public.defer_campaign_recipients(uuid,uuid[])','EXECUTE') OR has_function_privilege('authenticated','public.defer_campaign_recipients(uuid,uuid[])','EXECUTE') OR NOT has_function_privilege('service_role','public.defer_campaign_recipients(uuid,uuid[])','EXECUTE') THEN RAISE EXCEPTION 'incorrect RPC grants: defer_campaign_recipients(uuid,uuid[])'; END IF;
   BEGIN
     UPDATE campaign_jobs SET delivery_snapshot = '{"subject":"changed"}';
     RAISE EXCEPTION 'snapshot mutation succeeded';
