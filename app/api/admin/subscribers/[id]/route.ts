@@ -15,7 +15,7 @@ async function logGdprAuditEvent({
   req: NextRequest;
   action: "export" | "delete";
   subscriberId: string;
-  subscriberEmail: string;
+  subscriberEmail: string | null;
   clientId: string | null;
   adminUsername: string;
   adminRole: string;
@@ -148,6 +148,7 @@ export async function DELETE(
     .from("campaign_events")
     .update({
       email: "deleted@redacted.local",
+      url: null,
       metadata: {
         gdpr_erased: true,
         gdpr_erased_at: new Date().toISOString(),
@@ -180,7 +181,7 @@ export async function DELETE(
     req,
     action: "delete",
     subscriberId: subscriber.id,
-    subscriberEmail: subscriber.email,
+    subscriberEmail: null,
     clientId: subscriber.workspace_id,
     adminUsername: admin.username,
     adminRole: admin.role,
