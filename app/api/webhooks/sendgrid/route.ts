@@ -2,12 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
 import { logWarn } from "@/lib/logger";
 import crypto from "crypto";
+import { sendGridEventId } from "@/lib/email/provider-event-id";
 
 interface SendGridEvent {
   email: string;
   timestamp: number;
   event: string;
   sg_message_id?: string;
+  sg_event_id?: string;
   campaign_id?: string;
   subscriber_id?: string;
   reason?: string;
@@ -99,7 +101,9 @@ export async function POST(req: NextRequest) {
         .eq("suppressed", false);
       if (suppressionError) throw suppressionError;
       if (event.campaign_id) {
-        const { error: eventError } = await supabase.from("campaign_events").insert({
+        const { error: eventError } = await supabase.from("campaign_events").upsert({
+          id: sendGridEventId({ workspaceId: subscriber.workspace_id, campaignId: event.campaign_id, subscriberId: subscriber.id, eventType: reason, occurredAt, providerEventId: typeof event.sg_event_id === "string" ? event.sg_event_id : undefined, messageId: typeof event.sg_message_id === "string" ? event.sg_message_id : undefined }),
+          channel: "email",
           campaign_id: event.campaign_id,
           subscriber_id: subscriber.id,
           workspace_id: subscriber.workspace_id,
@@ -107,7 +111,7 @@ export async function POST(req: NextRequest) {
           event_type: reason,
           metadata: { reason: event.reason ?? null, type: event.type ?? null },
           occurred_at: occurredAt,
-        });
+        }, { onConflict: "id", ignoreDuplicates: true });
         if (eventError) throw eventError;
       }
       processed++;
