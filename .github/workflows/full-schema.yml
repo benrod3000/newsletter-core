@@ -38,6 +38,9 @@ jobs:
           END $$;
           ROLLBACK;
           SQL
+      - name: Exercise provider RPC against full migrated schema
+        run: |
+          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < scripts/sql/test-atomic-provider-full-schema.sql
       - name: Generate local database types
         run: supabase gen types typescript --local > /tmp/database.types.ts
       - uses: actions/upload-artifact@v4
