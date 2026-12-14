@@ -202,6 +202,7 @@ async function cleanWorkspace(
     .delete()
     .in("id", toDelete.map((s) => s.id))
     .eq("workspace_id", workspaceId)
+    .eq("suppressed", false)
     .select("id");
 
   if (deleteErr) throw new Error(deleteErr.message);
