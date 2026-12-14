@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { getGoogleTokens, getGitHubTokens, verifyOAuthState } from "../oauth";
+import { getGoogleTokens, getGitHubTokens, verifyOAuthState, findOrCreateOAuthUser } from "../oauth";
 
 /**
  * OAuth sign-in.
@@ -32,8 +32,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function jsonResponse(body: unknown) {
-  return Promise.resolve({ json: () => Promise.resolve(body) });
+function jsonResponse(body: unknown, ok = true) {
+  return Promise.resolve({ ok, json: () => Promise.resolve(body) });
 }
 
 describe("token exchange parameters", () => {
@@ -135,5 +135,28 @@ describe("verifyOAuthState", () => {
     // CSRF check turning into a 500.
     expect(() => verifyOAuthState("short", "muchlongervalue")).not.toThrow();
     expect(verifyOAuthState("short", "muchlongervalue")).toBe(false);
+  });
+});
+
+describe("OAuth fail-closed account lookup", () => {
+  it("requires explicit Google email verification", async () => {
+    fetchMock.mockReturnValueOnce(jsonResponse({ access_token: "tok" }))
+      .mockReturnValueOnce(jsonResponse({ email: "a@example.invalid" }));
+    await expect(getGoogleTokens("code")).rejects.toThrow(/verified/i);
+  });
+  it("does not create an account after a failed lookup", async () => {
+    fetchMock.mockReturnValueOnce(jsonResponse({ error: "unavailable" }, false));
+    await expect(findOrCreateOAuthUser("a@example.invalid", "A")).rejects.toThrow(/verify existing/i);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  it("rejects inactive accounts", async () => {
+    fetchMock.mockReturnValueOnce(jsonResponse([{ id: "u", workspace_id: "w", role: "owner", is_active: false }]));
+    await expect(findOrCreateOAuthUser("a@example.invalid", "A")).rejects.toThrow(/unavailable/i);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+  it("does not arbitrarily choose between multiple matching accounts", async () => {
+    fetchMock.mockReturnValueOnce(jsonResponse([{ id: "u" }, { id: "v" }]));
+    await expect(findOrCreateOAuthUser("a@example.invalid", "A")).rejects.toThrow(/multiple workspaces/i);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });
