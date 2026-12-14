@@ -15,7 +15,10 @@ function makeQueryBuilder() {
     updates.push(values);
     return builder;
   };
-  builder.eq = () => Promise.resolve({ data: null, error: null });
+  builder.eq = () => builder;
+  builder.select = () => builder;
+  builder.maybeSingle = async () => ({ data: { suppressed: false, consent_email_marketing: true, email: 'a@example.com' }, error: null });
+  builder.then = (resolve: (v: unknown) => void) => resolve({ data: null, error: null });
   return builder;
 }
 
