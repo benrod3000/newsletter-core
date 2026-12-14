@@ -76,6 +76,10 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: { code: "NOT_FOUND", message: "User not found" } }, { status: 404 });
     }
 
+    if (user.role !== "owner" && user.role !== "editor" && user.role !== "viewer") {
+      return NextResponse.json({ error: { code: "ACCOUNT_UNAVAILABLE", message: "Account permissions could not be verified" } }, { status: 403 });
+    }
+
     if (!user.totp_enabled || !user.totp_secret) {
       return NextResponse.json({ error: { code: "NO_2FA", message: "2FA is not enabled" } }, { status: 400 });
     }

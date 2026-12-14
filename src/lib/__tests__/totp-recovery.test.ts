@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-const s = vi.hoisted(() => ({ active: true, codes: ["AABBCCDDEE"], writeError: false, token: vi.fn(() => "session"), filters: {} as Record<string, unknown> }));
+const s = vi.hoisted(() => ({ active: true, role: "viewer", codes: ["AABBCCDDEE"], writeError: false, token: vi.fn(() => "session"), filters: {} as Record<string, unknown> }));
 vi.mock("@/lib/jwt", () => ({ verifyPendingTOTPJWT: () => ({ workspaceId: "w", userId: "u", email: "old@example.invalid", role: "owner" }), createClientJWT: s.token }));
 vi.mock("@/lib/totp", () => ({ verifyTOTP: () => false }));
 vi.mock("@/lib/rate-limit", () => ({ rateLimit: async () => ({ allowed: true }) }));
@@ -14,7 +14,7 @@ vi.mock("@/lib/supabase", () => ({ getSupabaseClient: () => ({ from: () => {
     eq: (k: string, v: unknown) => { filters[k] = v; return q; },
     filter: (k: string, _op: string, v: unknown) => { filters[k] = v; return q; },
     update: (v: { recovery_codes: string[] }) => { replacement = v.recovery_codes; return q; },
-    single: async () => ({ data: s.active ? { totp_enabled: true, totp_secret: "fixture", recovery_codes: [...s.codes], role: "viewer", email: "current@example.invalid" } : null, error: null }),
+    single: async () => ({ data: s.active ? { totp_enabled: true, totp_secret: "fixture", recovery_codes: [...s.codes], role: s.role, email: "current@example.invalid" } : null, error: null }),
     maybeSingle: async () => {
       s.filters = filters;
       if (s.writeError) return { data: null, error: { message: "write failed" } };
@@ -28,7 +28,7 @@ const { POST } = await import("../../../app/api/auth/totp/verify/route");
 function request(code: unknown = "AABBCCDDEE") {
   return new NextRequest("https://example.invalid/api/auth/totp/verify", { method: "POST", body: JSON.stringify({ partial_token: "fixture", code }) });
 }
-beforeEach(() => { s.active = true; s.codes = ["AABBCCDDEE"]; s.writeError = false; s.token.mockClear(); s.filters = {}; });
+beforeEach(() => { s.active = true; s.role = "viewer"; s.codes = ["AABBCCDDEE"]; s.writeError = false; s.token.mockClear(); s.filters = {}; });
 describe("recovery code redemption", () => {
   it("allows only one concurrent redemption", async () => {
     const results = await Promise.all([POST(request()), POST(request())]);
@@ -41,6 +41,12 @@ describe("recovery code redemption", () => {
   it("fails closed if consumption cannot be persisted", async () => {
     s.writeError = true;
     expect((await POST(request())).status).toBe(503);
+    expect(s.token).not.toHaveBeenCalled();
+  });
+  it("rejects unknown roles before consuming a code", async () => {
+    s.role = "unknown";
+    expect((await POST(request())).status).toBe(403);
+    expect(s.codes).toEqual(["AABBCCDDEE"]);
     expect(s.token).not.toHaveBeenCalled();
   });
   it("rejects inactive accounts and malformed codes", async () => {
