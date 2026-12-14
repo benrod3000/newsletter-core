@@ -220,6 +220,7 @@ export const POST = withWorkspace<{ workspaceId: string }>(
   // separate Supabase call for every line, so a full file meant one sequential
   // request per contact - slow enough to risk the function timeout by itself.
   let processed = 0;
+  let attempted = 0;
 
   for (let i = 0; i < toUpsert.length; i += BATCH) {
     const batch = toUpsert.slice(i, i + BATCH);
@@ -235,12 +236,13 @@ export const POST = withWorkspace<{ workspaceId: string }>(
     // successful import that happened to process nothing.
     if (error) {
       return NextResponse.json(
-        { error: `Import failed: ${error.message}`, processed },
+        { error: `Import failed: ${error.message}`, processed, existing: attempted - processed },
         { status: 500 }
       );
     }
 
     processed += data?.length ?? 0;
+    attempted += batch.length;
   }
 
   // Bulk-adding contacts is one of the few actions that changes who this
