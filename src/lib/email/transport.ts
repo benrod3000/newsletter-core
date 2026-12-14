@@ -29,6 +29,8 @@ export interface EmailTransport {
 // ── Types ──
 
 export interface SendParams {
+  /** Stable key for one logical delivery, when supported by the provider. */
+  idempotencyKey?: string;
   to: string;
   from: string;
   fromName?: string;
