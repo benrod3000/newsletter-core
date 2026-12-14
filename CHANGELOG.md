@@ -1,0 +1,25 @@
+# Veloce backend changelog
+
+The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
+
+## December 14, 2026
+
+### Released
+
+- Integrated campaign lifecycle, recipient consent, delivery integrity, subscriber management, privacy and reporting safeguards ([#14](https://github.com/benrod3000/newsletter-core/pull/14)).
+- Added full-schema regression coverage for atomic provider event processing, including duplicate, stale and campaign-independent suppression events ([#15](https://github.com/benrod3000/newsletter-core/pull/15)).
+- Corrected pagination boundary and cursor validation; incomplete reads are rejected instead of silently truncated ([#16](https://github.com/benrod3000/newsletter-core/pull/16)).
+- Added verified two-factor enrollment status and safeguards for changes to existing enrollment ([#17](https://github.com/benrod3000/newsletter-core/pull/17)).
+- Replaced capped submission-row scans with workspace-scoped exact counts for capture forms ([#18](https://github.com/benrod3000/newsletter-core/pull/18)).
+- Enforced single-use recovery codes with persistence checks and current account permission validation ([#19](https://github.com/benrod3000/newsletter-core/pull/19)).
+
+### Verification and rollout notes
+
+- Latest backend production commit verified at the time of writing: `7b452fd3a895dd421a3195fa4e1b78f8eb50fbc8` (READY).
+- Delivery, full-schema and application CI passed for the authentication changes.
+- Delivery integrity, atomic provider suppression and the auto-clean audit constraint migrations have been applied. Production migration identifiers should be reconciled with the deployed migration history rather than blindly replayed.
+- SendGrid atomic event processing is configured; provider webhook authentication still needs configuration and controlled end-to-end validation.
+- Automatic contact deletion remains disabled.
+- Authenticated browser acceptance, real provider integration testing, and backup restoration rehearsal are outstanding. These changes do not constitute a production-readiness certification.
+- OAuth identity verification ([#20](https://github.com/benrod3000/newsletter-core/pull/20)) passed CI and was merged, but is not yet verified on the production alias.
+
