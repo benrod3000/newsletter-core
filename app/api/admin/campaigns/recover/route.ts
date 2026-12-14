@@ -1,4 +1,4 @@
-import { belongsToAttempt } from "@/lib/campaign-lifecycle";
+import type { DrainParams } from "@/lib/send-queue";
 import { campaignOutcome } from "@/lib/campaign-lifecycle";
 import { NextRequest } from "next/server";
 import { requireCronSecret } from "@/lib/cron-auth";
@@ -7,8 +7,6 @@ import { getSupabaseClient } from "@/lib/supabase";
 import { drainCampaignJob } from "@/lib/send-queue";
 import { buildDispatcherConfig } from "@/lib/email/dispatcher";
 import { logError, logWarn } from "@/lib/logger";
-import { PLATFORM_FALLBACK_FROM_EMAIL } from "@/lib/platform-sender";
-import { getApiBaseUrl } from "@/lib/geo-utils";
 
 /**
  * GET /api/admin/campaigns/recover
@@ -43,7 +41,7 @@ export async function GET(req: NextRequest) {
 
     const { data: jobs, error: jobsError } = await supabase
       .from("campaign_jobs")
-      .select("id, campaign_id, workspace_id, started_at, total, sent_so_far, channel")
+      .select("id, campaign_id, workspace_id, started_at, total, sent_so_far, channel, delivery_attempt_id, delivery_snapshot")
       .eq("status", "sending")
       .lt("started_at", staleTime)
       .order("started_at", { ascending: true })
@@ -77,7 +75,7 @@ export async function GET(req: NextRequest) {
 
       const { data: campaign } = await supabase
         .from("campaigns")
-        .select("id, workspace_id, status, updated_at, last_sent_at, subject, editor_html, editor_css, plain_text, sms_body")
+        .select("id, workspace_id, status, updated_at, last_sent_at, delivery_attempt_id, subject, editor_html, editor_css, plain_text, sms_body")
         .eq("id", job.campaign_id)
         .eq("workspace_id", job.workspace_id)
         .maybeSingle();
@@ -92,7 +90,8 @@ export async function GET(req: NextRequest) {
         .select("id").eq("campaign_id", campaign.id).eq("workspace_id", campaign.workspace_id)
         .order("started_at", { ascending: false }).limit(1).maybeSingle();
       if (latestError || latest?.id !== job.id) continue;
-      if (!belongsToAttempt(job.started_at, campaign.last_sent_at)) continue;
+      if (!job.delivery_attempt_id || job.delivery_attempt_id !== campaign.delivery_attempt_id || !job.delivery_snapshot) continue;
+      const snapshot = job.delivery_snapshot as unknown as Pick<DrainParams, "subject" | "message" | "messageHtml" | "messageCss" | "baseUrl" | "fromEmail" | "fromName" | "branding" | "smsBody" | "smsFrom"> & { provider: string; sandbox: boolean };
 
       const { data: client, error: clientError } = await supabase
         .from("clients")
@@ -135,9 +134,10 @@ export async function GET(req: NextRequest) {
        * permanently `failed`, and recovery is the one path where nobody is
        * watching.
        */
+      if (dispatchConfig.provider !== snapshot.provider || dispatchConfig.sandbox !== snapshot.sandbox) continue;
       const channel = job.channel === "sms" ? "sms" : "email";
 
-      if (channel === "sms" && !campaign.sms_body) {
+      if (channel === "sms" && !snapshot.smsBody) {
         // The body it was queued with is gone. Nothing to re-render from, same
         // as the missing-campaign case above.
         await closeJob(supabase, job.id, "failed");
@@ -147,8 +147,8 @@ export async function GET(req: NextRequest) {
       const result = await drainCampaignJob({
         jobId: job.id,
         channel,
-        smsBody: campaign.sms_body ?? undefined,
-        smsFrom: client.twilio_phone_number ?? undefined,
+        smsBody: snapshot.smsBody ?? undefined,
+        smsFrom: snapshot.smsFrom ?? undefined,
         smsConfig: {
           provider: "twilio",
           credentials: {
@@ -160,18 +160,19 @@ export async function GET(req: NextRequest) {
         },
         workspaceId: campaign.workspace_id,
         campaignId: campaign.id,
-        subject: campaign.subject || "Newsletter update",
-        message: campaign.plain_text || "",
-        messageHtml: campaign.editor_html || "",
-        messageCss: campaign.editor_css || "",
+        subject: snapshot.subject,
+        message: snapshot.message,
+        messageHtml: snapshot.messageHtml,
+        messageCss: snapshot.messageCss,
         // Was `process.env.NEXT_PUBLIC_APP_URL || ""`, which is the frontend -
         // so a campaign finished by recovery mailed the remainder of its
         // audience with dead tracking, dead click-throughs and a dead
         // unsubscribe link, and with "" as the fallback, links reading
         // "/api/track/open?..." with no origin at all.
-        baseUrl: getApiBaseUrl(req),
-        fromEmail: client.sender_email || process.env.SENDGRID_FROM_EMAIL || PLATFORM_FALLBACK_FROM_EMAIL,
-        fromName: client.sender_name || "Veloce",
+        baseUrl: snapshot.baseUrl,
+        fromEmail: snapshot.fromEmail,
+        fromName: snapshot.fromName,
+        branding: snapshot.branding,
         dispatchConfig,
         timeBudgetMs: Math.max(10_000, DRAIN_BUDGET_MS - (Date.now() - startedAt)),
       });
@@ -208,17 +209,17 @@ async function closeJob(
 /** Reconcile stale claims without automatically re-sending an ambiguous job. */
 async function reconcileStaleCampaigns(supabase: ReturnType<typeof getSupabaseClient>, staleTime: string) {
   const { data: campaigns, error } = await supabase.from("campaigns")
-    .select("id, workspace_id, updated_at, last_sent_at").eq("status", "sending")
+    .select("id, workspace_id, updated_at, last_sent_at, delivery_attempt_id").eq("status", "sending")
     .lt("updated_at", staleTime).order("updated_at").limit(MAX_JOBS_PER_RUN);
   if (error) { logError(error, { scope: "recover.staleCampaigns" }); return; }
   for (const campaign of campaigns ?? []) {
     const { data: job, error: jobError } = await supabase.from("campaign_jobs")
-      .select("id, status, sent_so_far, started_at").eq("campaign_id", campaign.id)
+      .select("id, status, sent_so_far, started_at, delivery_attempt_id").eq("campaign_id", campaign.id)
       .eq("workspace_id", campaign.workspace_id).order("started_at", { ascending: false })
       .limit(1).maybeSingle();
     if (jobError) { logError(jobError, { scope: "recover.staleJob" }); continue; }
-    if (!campaign.last_sent_at) continue; // Legacy claim: require manual review.
-    const currentJob = job && belongsToAttempt(job.started_at, campaign.last_sent_at) ? job : null;
+    if (!campaign.delivery_attempt_id) continue; // Legacy claim: require manual review.
+    const currentJob = job && job.delivery_attempt_id === campaign.delivery_attempt_id ? job : null;
     if (currentJob?.status === "sending") continue;
     const outcome = currentJob
       ? campaignOutcome({ sentCount: currentJob.sent_so_far ?? 0, failedCount: currentJob.status === "failed" ? 1 : 0, remaining: 0 })
