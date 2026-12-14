@@ -1,3 +1,4 @@
+import { campaignOutcome } from "@/lib/campaign-lifecycle";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
 import { sendCampaignBlast } from "@/lib/send-campaign";
@@ -60,12 +61,10 @@ async function processScheduledCampaigns(req: NextRequest) {
       // A drain that ran out of time leaves recipients pending; the recovery
       // cron finishes it. Marking the campaign "sent" here would report a
       // partial send as a complete one.
-      const finished = result.remaining === 0;
+      const outcome = campaignOutcome(result);
       await supabase.from("campaigns").update({
-        status: finished ? "sent" : "sending",
-        sent_count: result.sentCount,
+        ...outcome,
         last_sent_at: nowIso,
-        last_error: finished ? null : `Partial send: ${result.remaining} recipient(s) pending recovery`,
         updated_by: "cron",
       }).eq("id", campaign.id);
     } catch (err) {
