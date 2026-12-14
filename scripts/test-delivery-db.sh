@@ -42,4 +42,21 @@ DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM campaign_job_recipients WHERE status <> 'pending') THEN RAISE EXCEPTION 'uncertain recipient retired'; END IF;
 END $$;
 SQL
-echo "Isolated migration and dispatch reservation checks passed."
+psql -v ON_ERROR_STOP=1 <<'SQL'
+INSERT INTO subscribers (id,workspace_id,email,suppressed,consent_email_marketing,sms_consent) VALUES
+ ('00000000-0000-0000-0000-000000000005','00000000-0000-0000-0000-000000000004','eligible@example.invalid',false,true,true),
+ ('00000000-0000-0000-0000-000000000006','00000000-0000-0000-0000-000000000099','other@example.invalid',false,true,true),
+ ('00000000-0000-0000-0000-000000000007','00000000-0000-0000-0000-000000000004','revoked@example.invalid',false,false,true);
+INSERT INTO campaign_job_recipients (job_id,subscriber_id,workspace_id) SELECT '00000000-0000-0000-0000-000000000001',id,'00000000-0000-0000-0000-000000000004' FROM subscribers WHERE id IN ('00000000-0000-0000-0000-000000000005','00000000-0000-0000-0000-000000000006','00000000-0000-0000-0000-000000000007');
+DO $ DECLARE ids uuid[]; BEGIN
+ SELECT array_agg(subscriber_id) INTO ids FROM claim_campaign_recipients('00000000-0000-0000-0000-000000000001');
+ IF ids IS DISTINCT FROM ARRAY['00000000-0000-0000-0000-000000000005'::uuid] THEN RAISE EXCEPTION 'claim returned incorrect audience: %',ids; END IF;
+ IF NOT EXISTS (SELECT 1 FROM campaign_job_recipients WHERE subscriber_id='00000000-0000-0000-0000-000000000007' AND status='failed') THEN RAISE EXCEPTION 'revoked recipient not retired'; END IF;
+ BEGIN
+  INSERT INTO campaign_jobs VALUES ('00000000-0000-0000-0000-000000000008','00000000-0000-0000-0000-000000000002',NULL);
+  RAISE EXCEPTION 'duplicate attempt accepted';
+ EXCEPTION WHEN unique_violation THEN NULL;
+ END;
+END $;
+SQL
+echo "Isolated migration, workspace claim, consent and dispatch reservation checks passed."
