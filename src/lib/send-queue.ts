@@ -553,7 +553,7 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
       logError(completeError, { scope: "send-queue.complete", jobId, batch: batch.length });
     }
 
-    await supabase.from("campaign_jobs").update({ sent_so_far: sentCount }).eq("id", jobId);
+    // Persist cumulative progress only from durable recipient records below.
   }
 
   /*
@@ -619,7 +619,7 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
     .from("campaign_jobs")
     .update({
       status: finished ? (totalSent === 0 && totalFailed > 0 ? "failed" : "complete") : "sending",
-      sent_so_far: totalSent,
+      ...(progress ? { sent_so_far: totalSent } : {}),
       completed_at: finished ? new Date().toISOString() : null,
     })
     .eq("id", jobId);
@@ -643,5 +643,5 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
     },
   });
 
-  return { sentCount, failedCount, deferredCount: deferredIds.length, remaining, interrupted };
+  return { sentCount: totalSent, failedCount: totalFailed, deferredCount: deferredIds.length, remaining, interrupted };
 }
