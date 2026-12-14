@@ -35,9 +35,10 @@ async function processScheduledCampaigns(req: NextRequest) {
     //
     // The update is the lock: whichever run's statement lands first moves the
     // row out of 'scheduled', and the other matches nothing and skips.
+    const claimStarted = new Date().toISOString();
     const { data: claimed, error: claimError } = await supabase
       .from("campaigns")
-      .update({ status: "sending", updated_by: "cron" })
+      .update({ status: "sending", last_sent_at: claimStarted, updated_by: "cron" })
       .eq("id", campaign.id)
       .eq("status", "scheduled")
       .select("id")
@@ -64,9 +65,9 @@ async function processScheduledCampaigns(req: NextRequest) {
       const outcome = campaignOutcome(result);
       await supabase.from("campaigns").update({
         ...outcome,
-        last_sent_at: nowIso,
+        last_sent_at: claimStarted,
         updated_by: "cron",
-      }).eq("id", campaign.id);
+      }).eq("id", campaign.id).eq("status", "sending").eq("last_sent_at", claimStarted);
     } catch (err) {
       logError(err, { campaignId: campaign.id, workspaceId: campaign.workspace_id })
       // Put it back to 'scheduled', not just record the error. The claim above
@@ -82,7 +83,7 @@ async function processScheduledCampaigns(req: NextRequest) {
         status: "scheduled",
         last_error: err instanceof Error ? err.message : "Send failed",
         updated_by: "cron",
-      }).eq("id", campaign.id);
+      }).eq("id", campaign.id).eq("status", "sending").eq("last_sent_at", claimStarted);
     }
   }
   return NextResponse.json({ ok: true, processed: dueCampaigns.length, sent });
