@@ -264,7 +264,7 @@ async function sendWithRetry(
   sendParams: Parameters<typeof dispatchEmail>[0],
   config: DispatchConfig,
   canSend: () => Promise<boolean>
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; error?: string; held?: boolean }> {
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     if (!(await canSend())) return { success: false, error: "Consent unavailable or revoked" };
     const result = await dispatchEmail(sendParams, config);
@@ -274,7 +274,7 @@ async function sendWithRetry(
       return { success: false, error: result.error.message };
     }
     if (config.provider !== "resend" || attempt === MAX_RETRIES) {
-      return { success: false, error: result.error?.message ?? "send failed" };
+      return { success: false, held: true, error: "Provider outcome requires reconciliation" };
     }
     await sleep(RETRY_DELAYS[attempt] ?? 0);
   }
@@ -297,7 +297,7 @@ async function sendSmsWithRetry(
   config: SmsDispatchConfig,
   supabase: ReturnType<typeof getSupabaseClient>,
   canSend: () => Promise<boolean>
-): Promise<{ success: boolean; error?: string }> {
+): Promise<{ success: boolean; error?: string; held?: boolean }> {
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     if (!(await canSend())) return { success: false, error: "SMS consent unavailable or revoked" };
     const result = await dispatchSms(sendParams, config);
@@ -324,7 +324,7 @@ async function sendSmsWithRetry(
       return { success: false, error: result.error.message };
     }
     // No native SMS idempotency: never retry an ambiguous provider outcome.
-    return { success: false, error: result.error?.message ?? "SMS dispatch requires reconciliation" };
+    return { success: false, held: true, error: "SMS dispatch requires reconciliation" };
   }
   return { success: false, error: "send failed" };
 }
@@ -556,7 +556,10 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
     });
 
     for (const outcome of outcomes) {
-      if ("held" in outcome && outcome.held) continue;
+      if ("held" in outcome && outcome.held) {
+        logWarn("Delivery requires reconciliation; automatic resend blocked", { jobId, subscriberId: outcome.id });
+        continue;
+      }
       if (outcome.success) {
         sentIds.push(outcome.id);
         sentCount++;
@@ -659,7 +662,7 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
     });
   }
 
-  bus.emit({
+  if (finished) bus.emit({
     type: finished && totalSent === 0 && totalFailed > 0 ? "campaign:failed" : "campaign:completed",
     timestamp: Date.now(),
     campaignId: campaignId ?? "",
