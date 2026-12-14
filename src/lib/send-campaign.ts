@@ -7,7 +7,7 @@ import {
   type Channel,
 } from "@/lib/send-queue";
 import type { GeoFilter } from "@/lib/geo-utils";
-import type { DispatchConfig } from "@/lib/email/dispatcher";
+import { buildDispatcherConfig, type DispatchConfig } from "@/lib/email/dispatcher";
 import { resolveBranding, type Branding } from "@/lib/branding";
 import { PLATFORM_FALLBACK_FROM_EMAIL } from "@/lib/platform-sender";
 import type { SmsDispatchConfig } from "@/lib/sms/dispatcher";
@@ -64,7 +64,7 @@ export async function getWorkspaceSender(
   const { data: client, error } = await supabase
     .from("clients")
     .select(
-      "email_provider, fallback_provider, sandbox_mode, ses_from_email, sender_email, sender_name, sendgrid_api_key, resend_api_key, brand_colors, logo_url, name"
+      "email_provider, fallback_provider, sandbox_mode, ses_from_email, sender_email, sender_name, sendgrid_api_key, resend_api_key, ses_access_key, ses_secret_key, ses_region, brand_colors, logo_url, name"
     )
     .eq("id", workspaceId)
     .maybeSingle();
@@ -89,18 +89,7 @@ export async function getWorkspaceSender(
     fromEmail:
       client.sender_email || client.ses_from_email || process.env.SENDGRID_FROM_EMAIL || PLATFORM_FALLBACK_FROM_EMAIL,
     fromName: client.sender_name || "Veloce",
-    dispatchConfig: {
-      provider: client.email_provider || "sendgrid",
-      fallbackProvider: client.fallback_provider || undefined,
-      sandbox: client.sandbox_mode === true,
-      credentials: {
-        // Workspace key first, platform key as fallback. The fallback is what
-        // makes every tenant share one sender reputation, so it is a migration
-        // aid rather than the intended steady state.
-        sendgrid: client.sendgrid_api_key || process.env.SENDGRID_API_KEY,
-        resend: client.resend_api_key || process.env.RESEND_API_KEY,
-      },
-    },
+    dispatchConfig: { ...buildDispatcherConfig(client), sandbox: client.sandbox_mode === true },
   };
 }
 
