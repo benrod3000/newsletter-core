@@ -1,0 +1,49 @@
+name: Full schema validation
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  schema:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.54.11
+      - name: Initialize disposable local project
+        run: |
+          if [ ! -f supabase/config.toml ]; then supabase init; fi
+          supabase start
+      - name: Verify provider migration matches tested SQL
+        run: cmp scripts/sql/atomic-provider-event.sql supabase/migrations/20261214191841_atomic_provider_suppression.sql
+      - name: Audit local database security invariants
+        run: |
+          docker exec "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "SELECT * FROM public.security_invariants();" -c "DO \$\$ BEGIN IF EXISTS (SELECT 1 FROM public.security_invariants()) THEN RAISE EXCEPTION 'Security invariants failed'; END IF; END \$\$;"
+      - name: Verify auto-clean audit constraint without retaining data
+        run: |
+          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          BEGIN;
+          INSERT INTO public.gdpr_audit_events (action, admin_username, admin_role, metadata)
+          VALUES ('auto_clean_delete', 'ci-test', 'system', '{}'::jsonb);
+          DO $$ BEGIN
+            BEGIN
+              INSERT INTO public.gdpr_audit_events (action, admin_username, admin_role, metadata)
+              VALUES ('invalid_test_action', 'ci-test', 'system', '{}'::jsonb);
+              RAISE EXCEPTION 'Invalid audit action accepted';
+            EXCEPTION WHEN check_violation THEN NULL;
+            END;
+          END $$;
+          ROLLBACK;
+          SQL
+      - name: Generate local database types
+        run: supabase gen types typescript --local > /tmp/database.types.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: local-database-types
+          path: /tmp/database.types.ts
+      - name: Stop disposable project
+        if: always()
+        run: supabase stop --no-backup

@@ -62,6 +62,11 @@ export interface AutoCleanResult {
 }
 
 export async function runAutoClean(): Promise<AutoCleanResult> {
+  // Data deletion is deliberately opt-in. A schema repair must never
+  // implicitly enable a destructive scheduled operation.
+  if (process.env.AUTO_CLEAN_ENABLED !== "true") {
+    return { workspaces: 0, deleted: 0, skipped: [] };
+  }
   const supabase = getSupabaseClient();
   const cutoff = new Date(Date.now() - DELETE_AFTER_DAYS * 86_400_000).toISOString();
 
@@ -202,6 +207,7 @@ async function cleanWorkspace(
     .delete()
     .in("id", toDelete.map((s) => s.id))
     .eq("workspace_id", workspaceId)
+    .eq("suppressed", false)
     .select("id");
 
   if (deleteErr) throw new Error(deleteErr.message);

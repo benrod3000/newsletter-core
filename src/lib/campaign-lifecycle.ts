@@ -86,3 +86,20 @@ export function transition(from: CampaignStatus, to: CampaignStatus): CampaignSt
   }
   return to;
 }
+
+/** Map durable recipient totals onto the currently deployed status constraint. */
+export function campaignOutcome(result: { sentCount: number; failedCount: number; remaining: number }) {
+  const { sentCount, failedCount, remaining } = result;
+  return {
+    status: remaining > 0 ? "sending" : sentCount > 0 ? "sent" : "draft",
+    sent_count: sentCount,
+    last_error: remaining > 0 ? `Partial send: ${remaining} recipient(s) pending recovery`
+      : sentCount === 0 ? (failedCount > 0 ? "All recipients failed" : "No eligible recipients")
+      : failedCount > 0 ? `${failedCount} recipient(s) failed` : null,
+  };
+}
+
+/** Legacy claims without a timestamp cannot safely identify an attempt. */
+export function belongsToAttempt(jobStarted: string | null, claimStarted: string | null): boolean {
+  return !!jobStarted && !!claimStarted && Date.parse(jobStarted) >= Date.parse(claimStarted);
+}

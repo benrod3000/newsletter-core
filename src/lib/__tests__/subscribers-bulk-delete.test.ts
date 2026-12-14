@@ -92,6 +92,7 @@ describe("DELETE /api/clients/[workspaceId]/subscribers", () => {
 
     expect(deleteChain.in).toHaveBeenCalledWith("id", [ID_A]);
     expect(deleteChain.eq).toHaveBeenCalledWith("workspace_id", WS);
+    expect(deleteChain.eq).toHaveBeenCalledWith("suppressed", false);
   });
 
   it("rejects ids that are not UUIDs", async () => {

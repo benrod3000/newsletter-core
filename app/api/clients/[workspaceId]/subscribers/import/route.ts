@@ -1,3 +1,4 @@
+import { parseCsv } from "@/lib/parse-csv";
 import { NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
 import { withWorkspace } from "@/lib/with-workspace";
@@ -41,7 +42,8 @@ export const maxDuration = 60;
  *
  * Body: { csv: string, confirmed?: boolean }
  *
- * Parses CSV with header row, maps columns, upserts by email.
+ * Parses CSV with header row and inserts only new email addresses. Existing
+ * subscriber records are never overwritten, preserving withdrawal of consent.
  */
 const CONSENT_ATTESTATION =
   "Imported by a workspace member who confirmed these contacts gave permission to be emailed.";
@@ -61,13 +63,19 @@ export const POST = withWorkspace<{ workspaceId: string }>(
     return NextResponse.json({ error: "CSV string required" }, { status: 400 });
   }
 
-  const lines = csv.trim().split("\n");
+  let lines: string[][];
+  try { lines = parseCsv(csv); } catch {
+    return NextResponse.json({ error: "Malformed CSV quoting" }, { status: 422 });
+  }
   if (lines.length < 2) {
     return NextResponse.json({ error: "CSV must have a header row and at least one data row" }, { status: 400 });
   }
 
-  const headers = parseCSVLine(lines[0]).map(normalizeHeader);
-  const rows = lines.slice(1).map(parseCSVLine);
+  const headers = lines[0].map(normalizeHeader);
+  if (headers.filter((header) => header === "email").length !== 1) {
+    return NextResponse.json({ error: "CSV must have exactly one email column" }, { status: 422 });
+  }
+  const rows = lines.slice(1);
 
   if (rows.length > MAX_ROWS_PER_REQUEST) {
     return NextResponse.json(
@@ -209,10 +217,14 @@ export const POST = withWorkspace<{ workspaceId: string }>(
     );
   }
 
+  // Imports are insert-only for an existing workspace/email pair. Updating a
+  // matching row could silently restore consent, confirmation, or mailable
+  // status after an unsubscribe. Profile edits require a separate explicit flow.
   // Batched rather than one round trip per row. The previous version awaited a
   // separate Supabase call for every line, so a full file meant one sequential
   // request per contact - slow enough to risk the function timeout by itself.
   let processed = 0;
+  let attempted = 0;
 
   for (let i = 0; i < toUpsert.length; i += BATCH) {
     const batch = toUpsert.slice(i, i + BATCH);
@@ -220,7 +232,7 @@ export const POST = withWorkspace<{ workspaceId: string }>(
       .from("subscribers")
       // Rows are built field by field from the CSV header allowlist, which is
       // what keeps the keys valid; that mapping is what loses the static type.
-      .upsert(batch as TablesInsert<"subscribers">[], { onConflict: "workspace_id,email" })
+      .upsert(batch as TablesInsert<"subscribers">[], { onConflict: "workspace_id,email", ignoreDuplicates: true })
       .select("id");
 
     // Fail loudly. This previously collected per-row errors into `skipped` and
@@ -228,12 +240,13 @@ export const POST = withWorkspace<{ workspaceId: string }>(
     // successful import that happened to process nothing.
     if (error) {
       return NextResponse.json(
-        { error: `Import failed: ${error.message}`, processed },
+        { error: `Import failed: ${error.message}`, processed, existing: attempted - processed },
         { status: 500 }
       );
     }
 
     processed += data?.length ?? 0;
+    attempted += batch.length;
   }
 
   // Bulk-adding contacts is one of the few actions that changes who this
@@ -243,13 +256,14 @@ export const POST = withWorkspace<{ workspaceId: string }>(
     workspace_id: workspaceId,
     user_id: ctx.userId,
     action: AUDIT_ACTIONS.SUBSCRIBER_IMPORTED,
-    details: { processed, duplicates, skipped: skipped.length },
+    details: { processed, existing: toUpsert.length - processed, duplicates, skipped: skipped.length },
     ip_address: ip,
     user_agent: ua,
   });
 
   return NextResponse.json({
     processed,
+    existing: toUpsert.length - processed,
     duplicates,
     skipped: skipped.length,
     skippedDetails: skipped.slice(0, 20),
@@ -257,39 +271,6 @@ export const POST = withWorkspace<{ workspaceId: string }>(
 },
   { minRole: "editor" }
 );
-
-function parseCSVLine(line: string): string[] {
-  const result: string[] = [];
-  let current = "";
-  let inQuotes = false;
-
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (i + 1 < line.length && line[i + 1] === '"') {
-          current += '"';
-          i++;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        current += ch;
-      }
-    } else {
-      if (ch === '"') {
-        inQuotes = true;
-      } else if (ch === ",") {
-        result.push(current.trim());
-        current = "";
-      } else {
-        current += ch;
-      }
-    }
-  }
-  result.push(current.trim());
-  return result;
-}
 
 /**
  * Strict YYYY-MM-DD. Deliberately not `new Date(v)`, which accepts almost

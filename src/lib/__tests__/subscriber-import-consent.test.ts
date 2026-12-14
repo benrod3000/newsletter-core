@@ -1,0 +1,106 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { NextRequest } from "next/server";
+
+/**
+ * Route-level regression: importing an address already present must not
+ * overwrite its suppression, unsubscribe, or consent state.
+ * Supabase's ignoreDuplicates option produces ON CONFLICT DO NOTHING.
+ */
+const upsert = vi.fn();
+const select = vi.fn();
+const logAudit = vi.fn();
+
+vi.mock("@/lib/supabase", () => ({
+  getSupabaseClient: () => ({
+    from: (table: string) => {
+      if (table !== "subscribers") throw new Error(`unexpected table: ${table}`);
+      return { upsert };
+    },
+  }),
+}));
+
+vi.mock("@/lib/with-workspace", () => ({
+  withWorkspace: (handler: (args: unknown) => Promise<Response>) =>
+    (req: NextRequest) => handler({
+      req,
+      ctx: { workspaceId: "11111111-1111-4111-8111-111111111111", userId: "editor-1", email: "editor@example.com" },
+      params: { workspaceId: "11111111-1111-4111-8111-111111111111" },
+    }),
+}));
+
+vi.mock("@/lib/audit-log", () => ({
+  logAudit: (...args: unknown[]) => logAudit(...args),
+  extractRequestMeta: () => ({ ip: null, ua: null }),
+  AUDIT_ACTIONS: { SUBSCRIBER_IMPORTED: "subscriber_imported" },
+}));
+
+const { POST } = await import("../../../app/api/clients/[workspaceId]/subscribers/import/route");
+const invoke = (req: NextRequest) => POST(req, {
+  params: Promise.resolve({ workspaceId: "11111111-1111-4111-8111-111111111111" }),
+});
+
+function request(csv: string, extra: Record<string, unknown> = {}) {
+  return { json: async () => ({ csv, ...extra }) } as unknown as NextRequest;
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  upsert.mockReturnValue({ select });
+  select.mockResolvedValue({ data: [{ id: "new-1" }], error: null });
+});
+
+describe("workspace subscriber CSV import", () => {
+  it("does not change a matching contact, even when consent and confirmed are requested", async () => {
+    // In a real database this email already exists and is suppressed. The
+    // database returns no inserted rows for ON CONFLICT DO NOTHING.
+    select.mockResolvedValue({ data: [], error: null });
+    const res = await invoke(request("email,first_name\noptedout@example.com,Changed", {
+      confirmed: true,
+      consent_confirmed: true,
+    }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ processed: 0, existing: 1 });
+    expect(upsert).toHaveBeenCalledWith(
+      [expect.objectContaining({
+        email: "optedout@example.com",
+        workspace_id: "11111111-1111-4111-8111-111111111111",
+      })],
+      { onConflict: "workspace_id,email", ignoreDuplicates: true }
+    );
+    // An existing row is never updated; its opt-out and consent history survive.
+  });
+
+  it("creates new imports without marketing consent unless separately attested", async () => {
+    const res = await invoke(request("email\nnew@example.com", { confirmed: true }));
+    expect(res.status).toBe(200);
+    const [rows] = upsert.mock.calls[0];
+    expect(rows[0].confirmed).toBe(true);
+    expect(rows[0].consent_email_marketing).toBe(false);
+    expect(rows[0].consented_at).toBeUndefined();
+  });
+
+  it("deduplicates case-insensitive source emails within a chunk", async () => {
+    const res = await invoke(request("email,first_name\nA@Example.com,First\na@example.com,Second"));
+    expect(await res.json()).toMatchObject({ processed: 1, duplicates: 1, existing: 0 });
+    const [rows] = upsert.mock.calls[0];
+    expect(rows).toHaveLength(1);
+    expect(rows[0].email).toBe("a@example.com");
+  });
+
+  it("rejects a missing or ambiguous email header before writing", async () => {
+    expect((await invoke(request("first_name\nJane"))).status).toBe(422);
+    expect((await invoke(request("email,email\na@example.com,b@example.com"))).status).toBe(422);
+    expect(upsert).not.toHaveBeenCalled();
+  });
+
+  it("reports committed rows when a later batch fails", async () => {
+    const lines = Array.from({ length: 501 }, (_, i) => `person${i}@example.com`);
+    select
+      .mockResolvedValueOnce({ data: Array.from({ length: 500 }, (_, i) => ({ id: String(i) })), error: null })
+      .mockResolvedValueOnce({ data: null, error: { message: "batch rejected" } });
+    const res = await invoke(request(["email", ...lines].join("\n")));
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({ processed: 500 });
+    expect(upsert).toHaveBeenCalledTimes(2);
+  });
+});

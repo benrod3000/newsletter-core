@@ -7,15 +7,26 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
  */
 
 const rpc = vi.fn();
+let reserved = false;
+let consent = true;
 const updates: Array<Record<string, unknown>> = [];
 
 function makeQueryBuilder() {
+  let fence = false;
   const builder: Record<string, unknown> = {};
   builder.update = (values: Record<string, unknown>) => {
+    fence = 'dispatch_started_at' in values;
     updates.push(values);
     return builder;
   };
-  builder.eq = () => Promise.resolve({ data: null, error: null });
+  builder.eq = () => builder;
+  builder.is = () => builder;
+  builder.select = () => builder;
+  builder.maybeSingle = async () => {
+    if (fence) { if (reserved) return { data: null, error: null }; reserved = true; return { data: { subscriber_id: 'a' }, error: null }; }
+    return { data: { suppressed: false, consent_email_marketing: consent, email: 'a@example.com' }, error: null };
+  };
+  builder.then = (resolve: (v: unknown) => void) => resolve({ data: null, error: null });
   return builder;
 }
 
@@ -62,6 +73,8 @@ function recipient(id: string) {
 beforeEach(() => {
   vi.clearAllMocks();
   updates.length = 0;
+  reserved = false;
+  consent = true;
 });
 
 describe("drainCampaignJob", () => {
@@ -101,6 +114,8 @@ describe("drainCampaignJob", () => {
 
     expect(result.interrupted).toBe(true);
     expect(result.remaining).toBe(4200);
+    expect(result.sentCount).toBe(800);
+    expect(updates.find(u => "sent_so_far" in u)?.sent_so_far).toBe(800);
 
     const status = updates.find((u) => "status" in u);
     // Must stay "sending" - this is exactly what campaigns/recover looks for.
@@ -154,4 +169,22 @@ describe("drainCampaignJob", () => {
     expect(result.remaining).toBe(10);
     expect(updates.find((u) => "status" in u)?.status).toBe("sending");
   });
+});
+
+describe("delivery fencing", () => {
+  for (const scenario of ["already reserved", "revoked consent"] as const) {
+    it("does not dispatch when " + scenario, async () => {
+      reserved = scenario === "already reserved";
+      consent = scenario !== "revoked consent";
+      rpc.mockImplementation((name: string) => {
+        if (name === "claim_campaign_recipients") return Promise.resolve({ data: rpc.mock.calls.filter(c => c[0] === name).length === 1 ? [recipient("a")] : [], error: null });
+        if (name === "campaign_job_progress") return Promise.resolve({ data: [{ pending: 1, sent: 0, failed: 0 }], error: null });
+        return Promise.resolve({ data: null, error: null });
+      });
+      const { drainCampaignJob } = await import("../send-queue");
+      const { dispatchEmail } = await import("../email/dispatcher");
+      await drainCampaignJob(baseParams());
+      expect(dispatchEmail).not.toHaveBeenCalled();
+    });
+  }
 });

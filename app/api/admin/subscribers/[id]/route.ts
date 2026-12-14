@@ -15,7 +15,7 @@ async function logGdprAuditEvent({
   req: NextRequest;
   action: "export" | "delete";
   subscriberId: string;
-  subscriberEmail: string;
+  subscriberEmail: string | null;
   clientId: string | null;
   adminUsername: string;
   adminRole: string;
@@ -49,6 +49,9 @@ export async function GET(
 ) {
   const admin = getAdminContextFromHeaders(req.headers);
   if (!admin) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  if (admin.role !== "owner" && !admin.clientId) {
+    return NextResponse.json({ error: "Workspace scope required." }, { status: 403 });
+  }
 
   const { id } = await params;
   if (!isUuid(id)) {
@@ -72,7 +75,7 @@ export async function GET(
   }
 
   const { data: subscriber, error: subscriberError } = await subscriberQuery;
-  if (subscriberError || !subscriber) {
+  if (subscriberError || !subscriber || !subscriber.workspace_id) {
     return NextResponse.json({ error: "Subscriber not found." }, { status: 404 });
   }
 
@@ -80,6 +83,7 @@ export async function GET(
     .from("campaign_events")
     .select("id, campaign_id, event_type, url, metadata, occurred_at")
     .eq("subscriber_id", id)
+    .eq("workspace_id", subscriber.workspace_id)
     .order("occurred_at", { ascending: false });
 
   if (eventsError) {
@@ -109,6 +113,9 @@ export async function DELETE(
 ) {
   const admin = getAdminContextFromHeaders(req.headers);
   if (!admin) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  if (admin.role !== "owner" && !admin.clientId) {
+    return NextResponse.json({ error: "Workspace scope required." }, { status: 403 });
+  }
   if (admin.role === "viewer") return NextResponse.json({ error: "Forbidden." }, { status: 403 });
 
   const { id } = await params;
@@ -133,7 +140,7 @@ export async function DELETE(
   }
 
   const { data: subscriber, error: subscriberError } = await subscriberQuery;
-  if (subscriberError || !subscriber) {
+  if (subscriberError || !subscriber || !subscriber.workspace_id) {
     return NextResponse.json({ error: "Subscriber not found." }, { status: 404 });
   }
 
@@ -141,33 +148,40 @@ export async function DELETE(
     .from("campaign_events")
     .update({
       email: "deleted@redacted.local",
+      url: null,
       metadata: {
         gdpr_erased: true,
         gdpr_erased_at: new Date().toISOString(),
         gdpr_erased_by: admin.username,
       },
     })
-    .eq("subscriber_id", id);
+    .eq("subscriber_id", id)
+    .eq("workspace_id", subscriber.workspace_id);
 
   if (eventUpdateError) {
     return NextResponse.json({ error: `Failed to sanitize subscriber events: ${eventUpdateError.message}` }, { status: 500 });
   }
 
-  let deleteQuery = supabase.from("subscribers").delete().eq("id", id);
-  if (admin.role !== "owner" && admin.clientId) {
-    deleteQuery = supabase.from("subscribers").delete().eq("id", id).eq("workspace_id", admin.clientId);
-  }
+  const { data: removed, error: deleteError } = await supabase
+    .from("subscribers")
+    .delete()
+    .eq("id", id)
+    .eq("workspace_id", subscriber.workspace_id)
+    .select("id");
 
-  const { error: deleteError } = await deleteQuery;
   if (deleteError) {
     return NextResponse.json({ error: `Failed to delete subscriber: ${deleteError.message}` }, { status: 500 });
+  }
+
+  if (!removed?.length) {
+    return NextResponse.json({ error: "Subscriber changed or no longer exists." }, { status: 409 });
   }
 
   await logGdprAuditEvent({
     req,
     action: "delete",
     subscriberId: subscriber.id,
-    subscriberEmail: subscriber.email,
+    subscriberEmail: null,
     clientId: subscriber.workspace_id,
     adminUsername: admin.username,
     adminRole: admin.role,

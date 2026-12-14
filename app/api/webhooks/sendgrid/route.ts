@@ -2,12 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
 import { logWarn } from "@/lib/logger";
 import crypto from "crypto";
+import { verifySendGridSignature } from "@/lib/email/sendgrid-signature";
+import { sendGridEventId } from "@/lib/email/provider-event-id";
 
 interface SendGridEvent {
   email: string;
   timestamp: number;
   event: string;
   sg_message_id?: string;
+  sg_event_id?: string;
   campaign_id?: string;
   subscriber_id?: string;
   reason?: string;
@@ -20,84 +23,53 @@ interface ResolvedSubscriber {
   workspace_id: string;
 }
 
-/**
- * Identify the single subscriber row an event refers to.
- *
- * Suppression must never cross tenants. Since migration 024 the unique key is
- * (workspace_id, email), so one address can be a subscriber in several workspaces,
- * and a bounce in one says nothing about the others. Matching on the address
- * alone suppressed every workspace's copy at once - one tenant's stale list
- * silently stopped delivery for everyone else's engaged subscribers.
- *
- * Identity normally comes from the custom_args the transport attaches to each
- * send. Events that predate those, or arrive without them, fall back to the
- * address and are only acted on when it resolves to exactly one workspace;
- * ambiguous events are skipped rather than applied everywhere.
- */
+/** Explicit identifiers must agree; never fall back across workspaces. */
 async function resolveSubscriber(
   supabase: ReturnType<typeof getSupabaseClient>,
   event: SendGridEvent,
   email: string
 ): Promise<ResolvedSubscriber | null> {
-  if (event.subscriber_id) {
-    const { data } = await supabase
-      .from("subscribers")
-      .select("id, workspace_id")
-      .eq("id", event.subscriber_id)
-      .maybeSingle<ResolvedSubscriber>();
-    if (data) return data;
-  }
-
+  let workspaceId: string | undefined;
   if (event.campaign_id) {
-    const { data: campaign } = await supabase
-      .from("campaigns")
-      .select("workspace_id")
-      .eq("id", event.campaign_id)
-      .maybeSingle<{ workspace_id: string }>();
-
-    if (campaign?.workspace_id) {
-      const { data } = await supabase
-        .from("subscribers")
-        .select("id, workspace_id")
-        .eq("email", email)
-        .eq("workspace_id", campaign.workspace_id)
-        .maybeSingle<ResolvedSubscriber>();
-      if (data) return data;
-    }
+    const { data, error } = await supabase.from("campaigns")
+      .select("workspace_id").eq("id", event.campaign_id).maybeSingle();
+    if (error) throw error;
+    if (!data?.workspace_id) return null;
+    workspaceId = data.workspace_id;
   }
-
-  // Address only: unambiguous exactly when it belongs to one workspace.
-  const { data: matches } = await supabase
-    .from("subscribers")
-    .select("id, workspace_id")
-    .eq("email", email)
-    .limit(2)
-    .returns<ResolvedSubscriber[]>();
-
-  if (matches?.length === 1) return matches[0];
-  return null;
+  // Address-only events have no trusted tenant context.
+  if (!workspaceId && !event.subscriber_id) return null;
+  let query = supabase.from("subscribers").select("id, workspace_id").eq("email", email);
+  if (workspaceId) query = query.eq("workspace_id", workspaceId);
+  if (event.subscriber_id) query = query.eq("id", event.subscriber_id);
+  const { data, error } = await query.maybeSingle<ResolvedSubscriber>();
+  if (error) throw error;
+  return data;
 }
 
 export async function POST(req: NextRequest) {
-  // Auth via header (preferred) or query param (legacy).
-  // Configure SendGrid webhook to send header: x-webhook-secret: YOUR_SECRET
+  const publicKey = process.env.SENDGRID_WEBHOOK_PUBLIC_KEY;
   const expectedSecret = process.env.SENDGRID_WEBHOOK_SECRET;
-  if (!expectedSecret) {
+  if (!publicKey && !expectedSecret) {
     return NextResponse.json({ error: "Webhook not configured." }, { status: 500 });
   }
-
-  const headerSecret = req.headers.get("x-webhook-secret");
-  const { searchParams } = new URL(req.url);
-  const querySecret = searchParams.get("secret");
-  const providedSecret = headerSecret || querySecret;
-
-  if (!providedSecret ||
-      providedSecret.length !== expectedSecret.length ||
-      !crypto.timingSafeEqual(Buffer.from(providedSecret), Buffer.from(expectedSecret))) {
+  // Signed mode is fail-closed: no shared-secret fallback once configured.
+  if (!publicKey) {
+    const provided = Buffer.from(req.headers.get("x-webhook-secret") || new URL(req.url).searchParams.get("secret") || "");
+    const expected = Buffer.from(expectedSecret ?? "");
+    if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) {
+      return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+    }
+  }
+  const raw = await req.arrayBuffer().then(bytes => Buffer.from(bytes)).catch(() => null);
+  if (!raw) return NextResponse.json({ error: "Invalid payload." }, { status: 400 });
+  if (publicKey && !verifySendGridSignature(publicKey, raw,
+      req.headers.get("x-twilio-email-event-webhook-timestamp"),
+      req.headers.get("x-twilio-email-event-webhook-signature"))) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
-
-  const body = await req.json().catch(() => null);
+  let body: unknown;
+  try { body = JSON.parse(raw.toString("utf8")); } catch { body = null; }
   if (!Array.isArray(body)) {
     return NextResponse.json({ error: "Invalid payload." }, { status: 400 });
   }
@@ -106,73 +78,73 @@ export async function POST(req: NextRequest) {
   const events = body as SendGridEvent[];
   let processed = 0;
 
-  for (const event of events) {
-    const email = event.email?.toLowerCase().trim();
-    if (!email) continue;
-
-    const campaignId = event.campaign_id ?? null;
-    const subscriberId = event.subscriber_id ?? null;
-    const occurredAt = event.timestamp
-      ? new Date(event.timestamp * 1000).toISOString()
-      : new Date().toISOString();
-
-    const subscriber = await resolveSubscriber(supabase, event, email);
-    const resolvedSubscriberId = subscriber?.id ?? null;
-
-    if (event.event === "bounce" || event.event === "spamreport") {
-      const reason = event.event === "bounce" ? "bounce" : "complaint";
-
-      // Suppress by row id, so this can only ever affect the one workspace the
-      // event belongs to. An event we cannot attribute is left alone: sending
-      // again to one bouncing address is recoverable, silently suppressing an
-      // address across every tenant is not.
-      if (subscriber) {
-        await supabase
-          .from("subscribers")
-          .update({
-            suppressed: true,
-            suppressed_reason: reason,
-            suppressed_at: occurredAt,
-          })
-          .eq("id", subscriber.id)
-          .eq("suppressed", false);
-      } else {
-        logWarn("sendgrid-webhook: unattributable event, suppression skipped", {
-          event: event.event,
-          campaignId,
-          hasSubscriberId: Boolean(subscriberId),
-        });
+  let skipped = 0;
+  try {
+    for (const event of events) {
+      if (!event || typeof event.email !== "string" ||
+          !["bounce", "spamreport", "unsubscribe"].includes(event.event)) { skipped++; continue; }
+      const email = event.email.toLowerCase().trim();
+      const timestamp = event.timestamp * 1000;
+      if (!email || typeof event.timestamp !== "number" || !Number.isFinite(timestamp) ||
+          timestamp <= 0 || timestamp > Date.now() + 300000 ||
+          (event.campaign_id != null && (typeof event.campaign_id !== "string" || !event.campaign_id)) ||
+          (event.subscriber_id != null && (typeof event.subscriber_id !== "string" || !event.subscriber_id))) { skipped++; continue; }
+      const subscriber = await resolveSubscriber(supabase, event, email);
+      if (!subscriber) {
+        logWarn("sendgrid-webhook: unattributable event skipped", { event: event.event, hasCampaignId: Boolean(event.campaign_id), hasSubscriberId: Boolean(event.subscriber_id) });
+        skipped++;
+        continue;
       }
-
-      // Record the event for reporting. This needs the workspace as well as the
-      // campaign now: campaign_events.workspace_id is NOT NULL as of migration
-      // 048, and filing an unattributable event under a guessed workspace would
-      // be a cross-tenant leak. Same reasoning as the suppression skip above.
-      if (campaignId && subscriber?.workspace_id) {
-        await supabase.from("campaign_events").insert({
-          campaign_id: campaignId,
-          subscriber_id: resolvedSubscriberId,
+      const occurredAt = new Date(timestamp).toISOString();
+      const reason = event.event === "spamreport" ? "complaint" : event.event;
+      if (process.env.SENDGRID_ATOMIC_EVENTS === "true") {
+        const { data: outcome, error } = await supabase.rpc("process_provider_suppression", {
+          p_event_id: sendGridEventId({
+            workspaceId: subscriber.workspace_id, campaignId: event.campaign_id ?? "",
+            subscriberId: subscriber.id, eventType: reason, occurredAt,
+            providerEventId: typeof event.sg_event_id === "string" ? event.sg_event_id : undefined,
+            messageId: typeof event.sg_message_id === "string" ? event.sg_message_id : undefined,
+          }),
+          p_workspace_id: subscriber.workspace_id,
+          p_campaign_id: event.campaign_id ?? null,
+          p_subscriber_id: subscriber.id,
+          p_email: email,
+          p_event_type: reason,
+          p_occurred_at: occurredAt,
+        });
+        if (error) throw error;
+        if (outcome === "applied") processed++;
+        else if (outcome === "duplicate" || outcome === "stale" || outcome === "unattributable") skipped++;
+        else throw new Error("Unexpected provider event result");
+        continue;
+      }
+      const { error: suppressionError } = await supabase.from("subscribers")
+        .update({ suppressed: true, suppressed_reason: reason, suppressed_at: occurredAt })
+        .eq("id", subscriber.id)
+        .eq("workspace_id", subscriber.workspace_id)
+        .eq("email", email)
+        .eq("suppressed", false);
+      if (suppressionError) throw suppressionError;
+      if (event.campaign_id) {
+        const { error: eventError } = await supabase.from("campaign_events").upsert({
+          id: sendGridEventId({ workspaceId: subscriber.workspace_id, campaignId: event.campaign_id, subscriberId: subscriber.id, eventType: reason, occurredAt, providerEventId: typeof event.sg_event_id === "string" ? event.sg_event_id : undefined, messageId: typeof event.sg_message_id === "string" ? event.sg_message_id : undefined }),
+          channel: "email",
+          campaign_id: event.campaign_id,
+          subscriber_id: subscriber.id,
           workspace_id: subscriber.workspace_id,
           email,
-          event_type: reason === "bounce" ? "bounce" : "complaint",
+          event_type: reason,
           metadata: { reason: event.reason ?? null, type: event.type ?? null },
           occurred_at: occurredAt,
-        });
+        }, { onConflict: "id", ignoreDuplicates: true });
+        if (eventError) throw eventError;
       }
-
-      processed++;
-    } else if (event.event === "unsubscribe" && campaignId && subscriber?.workspace_id) {
-      await supabase.from("campaign_events").insert({
-        campaign_id: campaignId,
-        subscriber_id: resolvedSubscriberId,
-        workspace_id: subscriber.workspace_id,
-        email,
-        event_type: "unsubscribe",
-        occurred_at: occurredAt,
-      });
       processed++;
     }
+  } catch {
+    logWarn("sendgrid-webhook: processing failed; retry required", { processed, skipped });
+    return NextResponse.json({ error: "Event processing failed." }, { status: 503 });
   }
 
-  return NextResponse.json({ ok: true, processed });
+  return NextResponse.json({ ok: true, processed, skipped });
 }

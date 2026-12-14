@@ -76,10 +76,12 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
     }));
 
     const batchSize = 100;
+    let inserted = 0;
     for (let i = 0; i < rows.length; i += batchSize) {
-      const { error } = await db
+      const { data: written, error } = await db
         .from("subscriber_list_memberships")
-        .upsert(rows.slice(i, i + batchSize), { ignoreDuplicates: true });
+        .upsert(rows.slice(i, i + batchSize), { ignoreDuplicates: true })
+        .select("subscriber_id");
 
       if (error) {
         // Every batch response used to be discarded, so a total failure returned
@@ -90,12 +92,13 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
           listId,
           batchStart: i,
         });
-        return NextResponse.json({ error: "Failed to add members" }, { status: 500 });
+        return NextResponse.json({ error: "Failed to add members", added: inserted, partial: inserted > 0 }, { status: 500 });
       }
+      inserted += written?.length ?? 0;
     }
 
     // Reports what was actually added, not what was asked for.
-    return NextResponse.json({ ok: true, added: validIds.length }, { status: 200 });
+    return NextResponse.json({ ok: true, added: inserted }, { status: 200 });
   },
   { minRole: "editor" }
 );

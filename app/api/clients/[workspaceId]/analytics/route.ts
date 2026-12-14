@@ -1,3 +1,4 @@
+import { countCohortEngagement, type EngagementEvent } from "@/lib/analytics-engagement";
 import { fetchAllRows } from "@/lib/paginate";
 import { withWorkspace } from "@/lib/with-workspace";
 import { apiSuccess, apiInternalError } from "@/lib/api-response";
@@ -34,13 +35,6 @@ type CampaignRow = {
   last_sent_at: string | null;
   created_at: string;
 };
-type EventRow = {
-  campaign_id: string;
-  event_type: string;
-  email: string | null;
-  subscriber_id: string | null;
-};
-
 export const GET = withWorkspace<{ workspaceId: string }>(
   async ({ req, db, params }) => {
     const { workspaceId } = params;
@@ -96,12 +90,13 @@ export const GET = withWorkspace<{ workspaceId: string }>(
      * fetched, and paged, because bucketing by day needs the individual timestamps
      * and PostgREST cannot GROUP BY.
      */
-    const [{ count: newSubscribersCount }, { count: prevNewSubscribersCount }] = await Promise.all([
+    const [{ count: newSubscribersCount, error: newCountError }, { count: prevNewSubscribersCount, error: priorCountError }] = await Promise.all([
       supabase
         .from("subscribers")
         .select("id", { count: "exact", head: true })
         .eq("workspace_id", workspaceId)
-        .gte("created_at", startDate.toISOString()),
+        .gte("created_at", startDate.toISOString())
+        .lt("created_at", new Date(now).toISOString()),
       supabase
         .from("subscribers")
         .select("id", { count: "exact", head: true })
@@ -110,11 +105,12 @@ export const GET = withWorkspace<{ workspaceId: string }>(
         .lt("created_at", startDate.toISOString()),
     ]);
 
+    if (newCountError || priorCountError) return apiInternalError("Failed to count subscriber growth");
     const newSubscribers = newSubscribersCount ?? 0;
     const prevNewSubscribers = prevNewSubscribersCount ?? 0;
 
     const growthBuckets: Record<string, number> = {};
-    for (let i = 0; i < days; i++) {
+    for (let i = 0; i <= days; i++) {
       const d = new Date(startDate);
       d.setUTCDate(d.getUTCDate() + i);
       growthBuckets[d.toISOString().slice(0, 10)] = 0;
@@ -126,6 +122,7 @@ export const GET = withWorkspace<{ workspaceId: string }>(
         .select("id, created_at")
         .eq("workspace_id", workspaceId)
         .gte("created_at", startDate.toISOString())
+        .lt("created_at", new Date(now).toISOString())
         .order("id", { ascending: true })
         .limit(pageSize);
       if (afterId) q = q.gt("id", afterId);
@@ -142,22 +139,21 @@ export const GET = withWorkspace<{ workspaceId: string }>(
     // ── Campaigns in this window and the preceding one ───────────────────────
     // Sent campaigns are stamped with last_sent_at; fall back to created_at for
     // rows that predate that column being populated.
-    const { data: campaignRows, error: campaignErr } = await supabase
-      .from("campaigns")
-      .select("id, title, sent_count, last_sent_at, created_at")
-      .eq("workspace_id", workspaceId)
-      .eq("status", "sent")
-      .order("last_sent_at", { ascending: false })
-      .limit(500);
-
-    if (campaignErr) {
-      console.error("Analytics campaign fetch error:", campaignErr);
-      return apiInternalError("Failed to load campaigns");
-    }
+    const campaignRows = await fetchAllRows((afterId, pageSize) => {
+      let q = supabase.from("campaigns")
+        .select("id, title, sent_count, last_sent_at, created_at")
+        .eq("workspace_id", workspaceId)
+        .eq("status", "sent")
+        .or(`last_sent_at.gte.${priorStartDate.toISOString()},and(last_sent_at.is.null,created_at.gte.${priorStartDate.toISOString()})`)
+        .order("id", { ascending: true })
+        .limit(pageSize);
+      if (afterId) q = q.gt("id", String(afterId));
+      return q;
+    }, { hardCap: 10000 });
 
     const sentAtOf = (c: CampaignRow) => new Date(c.last_sent_at || c.created_at).getTime();
     const all = (campaignRows || []) as CampaignRow[];
-    const current = all.filter((c) => sentAtOf(c) >= startDate.getTime());
+    const current = all.filter((c) => sentAtOf(c) >= startDate.getTime() && sentAtOf(c) < now);
     const previous = all.filter(
       (c) => sentAtOf(c) >= priorStartDate.getTime() && sentAtOf(c) < startDate.getTime()
     );
@@ -166,54 +162,31 @@ export const GET = withWorkspace<{ workspaceId: string }>(
     // Counted per unique email, so one subscriber opening five times is one
     // open. (The materialized view double-counted these via a cartesian join.)
     const relevantIds = [...current, ...previous].map((c) => c.id);
-    const events: EventRow[] = [];
-    let truncated = false;
-
-    if (relevantIds.length > 0) {
-      let from = 0;
-      // Paginate: an unbounded select caps at ~1000 rows and silently undercounts.
-      for (;;) {
-        const { data: page, error: evErr } = await supabase
-          .from("campaign_events")
-          .select("campaign_id, event_type, email, subscriber_id")
-          .in("campaign_id", relevantIds)
+    const events: EngagementEvent[] = [];
+    // Bound URL length and use stable keyset pagination within each batch.
+    for (let i = 0; i < relevantIds.length; i += 100) {
+      const ids = relevantIds.slice(i, i + 100);
+      const page = await fetchAllRows((afterId, pageSize) => {
+        let q = supabase.from("campaign_events")
+          .select("id, campaign_id, event_type, email, subscriber_id, occurred_at")
+          .eq("workspace_id", workspaceId)
+          .in("campaign_id", ids)
           .in("event_type", ["open", "click"])
-          .range(from, from + EVENT_PAGE - 1);
-
-        if (evErr) {
-          console.error("Analytics event fetch error:", evErr);
-          break;
-        }
-        const rows = (page || []) as EventRow[];
-        events.push(...rows);
-        if (rows.length < EVENT_PAGE) break;
-        from += EVENT_PAGE;
-        if (events.length >= EVENT_CAP) { truncated = true; break; }
-      }
+          .lt("occurred_at", new Date(now).toISOString())
+          .order("id", { ascending: true })
+          .limit(pageSize);
+        if (afterId != null) q = q.gt("id", String(afterId));
+        return q;
+      }, { pageSize: EVENT_PAGE, hardCap: EVENT_CAP - events.length });
+      events.push(...page as EngagementEvent[]);
+      if (events.length >= EVENT_CAP) return apiInternalError("Analytics exceeds the current reporting limit");
     }
 
-    /*
-     * Uniqueness keys on the subscriber, not the email address.
-     *
-     * `campaign_events.email` becomes nullable in migration 073, because an SMS
-     * event has no email address to record. Keying a Set on a nullable column
-     * collapses every null into one member, so a channel with no addresses would
-     * report exactly one unique open however many people opened it.
-     *
-     * `subscriber_id` is the thing actually being counted, and it is set on every
-     * open and click the tracking routes write. The email fallback keeps legacy rows
-     * that predate it counting as they always did.
-     */
-    const uniq = new Map<string, Set<string>>(); // `${campaignId}:${type}` -> subscribers
-    for (const e of events) {
-      const who = e.subscriber_id ?? (e.email ? `email:${e.email}` : null);
-      if (!who) continue;
-      const key = `${e.campaign_id}:${e.event_type}`;
-      let set = uniq.get(key);
-      if (!set) { set = new Set(); uniq.set(key, set); }
-      set.add(who);
-    }
-    const countFor = (id: string, type: string) => uniq.get(`${id}:${type}`)?.size ?? 0;
+    // Compare send cohorts using only engagement observed by each period's end.
+    const windows = new Map<string, { start: number; end: number }>();
+    for (const campaign of current) windows.set(campaign.id, { start: sentAtOf(campaign), end: now });
+    for (const campaign of previous) windows.set(campaign.id, { start: sentAtOf(campaign), end: startDate.getTime() });
+    const countFor = countCohortEngagement(events, windows);
 
     function summarize(list: CampaignRow[]) {
       let sent = 0, opens = 0, clicks = 0;
@@ -288,18 +261,19 @@ export const GET = withWorkspace<{ workspaceId: string }>(
         clicksQuery = clicksQuery.lt("occurred_at", to.toISOString());
       }
 
-      const [{ count: submissions }, { count: clicks }] = await Promise.all([
+      const [{ count: submissions, error: submissionsError }, { count: clicks, error: clicksError }] = await Promise.all([
         submissionsQuery,
         clicksQuery,
       ]);
 
+      if (submissionsError || clicksError) throw new Error("Failed to load capture form counts");
       const s = submissions ?? 0;
       const c = clicks ?? 0;
       return { submissions: s, clicks: c, click_rate: s > 0 ? (c / s) * 100 : 0 };
     };
 
     const [leadMagnet, prevLeadMagnet] = await Promise.all([
-      leadMagnetWindow(startDate, null),
+      leadMagnetWindow(startDate, new Date(now)),
       leadMagnetWindow(priorStartDate, startDate),
     ]);
 
@@ -323,7 +297,7 @@ export const GET = withWorkspace<{ workspaceId: string }>(
         days,
         start: startDate.toISOString(),
         previous_start: priorStartDate.toISOString(),
-        truncated,
+        truncated: false,
       },
     });
   } catch (error) {

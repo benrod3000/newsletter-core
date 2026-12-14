@@ -14,7 +14,7 @@ import type { DnsCheckResult, DnsHealthReport, Recommendation } from './types';
 // Scoring constants - multipliers convert decimal rates to [0,100] scale.
 // Bounce: 10% → 0 score.  Complaint: 0.5% → 0 score.
 const BOUNCE_SCALE_FACTOR = 1000;
-const COMPLAINT_SCALE_FACTOR = 2000;
+const COMPLAINT_SCALE_FACTOR = 20000;
 
 // Weight distribution for overall score
 const DNS_WEIGHT = 0.4;
@@ -143,13 +143,17 @@ export function generateRecommendations(
     });
   }
 
+  if ([report.spf, report.dkim, report.dmarc, report.mx].some(check => check.status === 'unknown')) {
+    recs.push({ priority: 2, category: 'dns', title: 'DNS verification incomplete', description: 'One or more DNS checks could not be verified. Recheck before relying on this assessment.' });
+  }
+
   // If everything is good, add a positive recommendation
   if (recs.length === 0) {
     recs.push({
       priority: 3,
       category: 'general',
       title: 'Deliverability looks great',
-      description: 'All DNS records are properly configured and your bounce/complaint rates are healthy. Keep monitoring this dashboard and maintain good list hygiene.',
+      description: 'The available DNS checks and recorded bounce/complaint rates show no configured warning thresholds. Keep monitoring this dashboard and maintain good list hygiene.',
     });
   }
 
