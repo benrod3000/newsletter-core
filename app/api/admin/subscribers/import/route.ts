@@ -1,33 +1,9 @@
+import { parseCsv } from "@/lib/parse-csv";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
 import { getAdminContextFromHeaders } from "@/lib/admin-context";
 import { toE164 } from "@/lib/phone";
 import type { TablesInsert } from "@/lib/database.types";
-
-function parseCsvLine(line: string): string[] {
-  const result: string[] = [];
-  let current = "";
-  let inQuotes = false;
-
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i];
-    if (char === '"') {
-      if (inQuotes && line[i + 1] === '"') {
-        current += '"';
-        i++;
-      } else {
-        inQuotes = !inQuotes;
-      }
-    } else if (char === "," && !inQuotes) {
-      result.push(current.trim());
-      current = "";
-    } else {
-      current += char;
-    }
-  }
-  result.push(current.trim());
-  return result;
-}
 
 function isValidEmail(email: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
@@ -71,7 +47,10 @@ export async function POST(req: NextRequest) {
     markConfirmed = body.confirmed === true;
   }
 
-  const lines = csvText.split(/\r?\n/).filter((l) => l.trim());
+  let lines: string[][];
+  try { lines = parseCsv(csvText); } catch {
+    return NextResponse.json({ error: "Malformed CSV quoting" }, { status: 422 });
+  }
   if (lines.length < 2) {
     return NextResponse.json(
       { error: "CSV must have a header row and at least one data row." },
@@ -79,9 +58,9 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const headers = parseCsvLine(lines[0]).map((h) => h.toLowerCase().replace(/\s+/g, "_").replace(/[^a-z0-9_]/g, ""));
+  const headers = lines[0].map((h) => h.toLowerCase().replace(/\s+/g, "_").replace(/[^a-z0-9_]/g, ""));
   const emailIdx = headers.indexOf("email");
-  if (emailIdx === -1) {
+  if (headers.filter((h) => h === "email").length !== 1) {
     return NextResponse.json({ error: "CSV must have an 'email' column." }, { status: 422 });
   }
 
@@ -114,7 +93,7 @@ export async function POST(req: NextRequest) {
   const rows: Record<string, unknown>[] = [];
 
   for (let i = 1; i < lines.length; i++) {
-    const cols = parseCsvLine(lines[i]);
+    const cols = lines[i];
     const email = cols[emailIdx]?.toLowerCase().trim();
     if (!email || !isValidEmail(email)) {
       skipped.push(`Row ${i + 1}: invalid email "${cols[emailIdx] ?? ""}"`);
