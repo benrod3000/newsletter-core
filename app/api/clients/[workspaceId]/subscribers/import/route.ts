@@ -1,3 +1,4 @@
+import { parseCsv } from "@/lib/parse-csv";
 import { NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
 import { withWorkspace } from "@/lib/with-workspace";
@@ -62,16 +63,19 @@ export const POST = withWorkspace<{ workspaceId: string }>(
     return NextResponse.json({ error: "CSV string required" }, { status: 400 });
   }
 
-  const lines = csv.trim().split("\n");
+  let lines: string[][];
+  try { lines = parseCsv(csv); } catch {
+    return NextResponse.json({ error: "Malformed CSV quoting" }, { status: 422 });
+  }
   if (lines.length < 2) {
     return NextResponse.json({ error: "CSV must have a header row and at least one data row" }, { status: 400 });
   }
 
-  const headers = parseCSVLine(lines[0]).map(normalizeHeader);
+  const headers = lines[0].map(normalizeHeader);
   if (headers.filter((header) => header === "email").length !== 1) {
     return NextResponse.json({ error: "CSV must have exactly one email column" }, { status: 422 });
   }
-  const rows = lines.slice(1).map(parseCSVLine);
+  const rows = lines.slice(1);
 
   if (rows.length > MAX_ROWS_PER_REQUEST) {
     return NextResponse.json(
@@ -267,39 +271,6 @@ export const POST = withWorkspace<{ workspaceId: string }>(
 },
   { minRole: "editor" }
 );
-
-function parseCSVLine(line: string): string[] {
-  const result: string[] = [];
-  let current = "";
-  let inQuotes = false;
-
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (i + 1 < line.length && line[i + 1] === '"') {
-          current += '"';
-          i++;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        current += ch;
-      }
-    } else {
-      if (ch === '"') {
-        inQuotes = true;
-      } else if (ch === ",") {
-        result.push(current.trim());
-        current = "";
-      } else {
-        current += ch;
-      }
-    }
-  }
-  result.push(current.trim());
-  return result;
-}
 
 /**
  * Strict YYYY-MM-DD. Deliberately not `new Date(v)`, which accepts almost
