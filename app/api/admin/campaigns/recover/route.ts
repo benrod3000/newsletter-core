@@ -1,3 +1,4 @@
+import { deliveryConfigFingerprint } from "@/lib/delivery-config-fingerprint";
 import type { DrainParams } from "@/lib/send-queue";
 import { campaignOutcome } from "@/lib/campaign-lifecycle";
 import { NextRequest } from "next/server";
@@ -92,7 +93,7 @@ export async function GET(req: NextRequest) {
         .order("started_at", { ascending: false }).limit(1).maybeSingle();
       if (latestError || latest?.id !== job.id) continue;
       if (!job.delivery_attempt_id || job.delivery_attempt_id !== campaign.delivery_attempt_id || !job.delivery_snapshot) continue;
-      const snapshot = job.delivery_snapshot as unknown as Pick<DrainParams, "subject" | "message" | "messageHtml" | "messageCss" | "baseUrl" | "fromEmail" | "fromName" | "branding" | "smsBody" | "smsFrom"> & { provider: string; sandbox: boolean };
+      const snapshot = job.delivery_snapshot as unknown as Pick<DrainParams, "subject" | "message" | "messageHtml" | "messageCss" | "baseUrl" | "fromEmail" | "fromName" | "branding" | "smsBody" | "smsFrom"> & { provider: string; sandbox: boolean; configFingerprint?: string; smsFingerprint?: string };
 
       const { data: client, error: clientError } = await supabase
         .from("clients")
@@ -135,6 +136,10 @@ export async function GET(req: NextRequest) {
        * watching.
        */
       if (dispatchConfig.provider !== snapshot.provider || dispatchConfig.sandbox !== snapshot.sandbox) continue;
+      if (!snapshot.configFingerprint || snapshot.configFingerprint !== deliveryConfigFingerprint(dispatchConfig)) {
+        logWarn("Recovery held: provider configuration changed or unverified", { jobId: job.id });
+        continue;
+      }
       const channel = job.channel === "sms" ? "sms" : "email";
 
       if (channel === "sms" && !snapshot.smsBody) {
@@ -144,6 +149,10 @@ export async function GET(req: NextRequest) {
         continue;
       }
 
+      if (channel === "sms" && snapshot.smsFingerprint !== deliveryConfigFingerprint({
+        provider: "twilio", sandbox: client.sandbox_mode === true,
+        credentials: { twilioAccountSid: client.twilio_account_sid ?? undefined, twilioAuthToken: client.twilio_auth_token ?? undefined, twilioPhoneNumber: client.twilio_phone_number ?? undefined }
+      })) continue;
       const result = await drainCampaignJob({
         jobId: job.id,
         channel,
