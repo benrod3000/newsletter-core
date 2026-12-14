@@ -260,16 +260,18 @@ export async function enqueueCampaignJob(
 /** Send one email, retrying only errors the transport says are retryable. */
 async function sendWithRetry(
   sendParams: Parameters<typeof dispatchEmail>[0],
-  config: DispatchConfig
+  config: DispatchConfig,
+  canSend: () => Promise<boolean>
 ): Promise<{ success: boolean; error?: string }> {
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (!(await canSend())) return { success: false, error: "Consent unavailable or revoked" };
     const result = await dispatchEmail(sendParams, config);
     if (result.success) return { success: true };
 
     if (result.error && !result.error.retryable) {
       return { success: false, error: result.error.message };
     }
-    if (attempt === MAX_RETRIES) {
+    if (config.provider !== "resend" || attempt === MAX_RETRIES) {
       return { success: false, error: result.error?.message ?? "send failed" };
     }
     await sleep(RETRY_DELAYS[attempt] ?? 0);
@@ -519,11 +521,18 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
       const result = await sendWithRetry(
         {
           ...email,
+          idempotencyKey: `campaign/${jobId}/${sub.subscriber_id}`,
           campaignId: campaignId ?? undefined,
           subscriberId: sub.subscriber_id,
           workspaceId,
         },
-        dispatchConfig
+        dispatchConfig,
+        async () => {
+          const { data, error } = await supabase.from("subscribers")
+            .select("suppressed, consent_email_marketing, email")
+            .eq("id", sub.subscriber_id).eq("client_id", workspaceId).maybeSingle();
+          return !error && data?.suppressed === false && data.consent_email_marketing === true && data.email === sub.email;
+        }
       );
 
       return { id: sub.subscriber_id, ...result };
