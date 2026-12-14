@@ -49,6 +49,9 @@ export async function GET(
 ) {
   const admin = getAdminContextFromHeaders(req.headers);
   if (!admin) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  if (admin.role !== "owner" && !admin.clientId) {
+    return NextResponse.json({ error: "Workspace scope required." }, { status: 403 });
+  }
 
   const { id } = await params;
   if (!isUuid(id)) {
@@ -109,6 +112,9 @@ export async function DELETE(
 ) {
   const admin = getAdminContextFromHeaders(req.headers);
   if (!admin) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+  if (admin.role !== "owner" && !admin.clientId) {
+    return NextResponse.json({ error: "Workspace scope required." }, { status: 403 });
+  }
   if (admin.role === "viewer") return NextResponse.json({ error: "Forbidden." }, { status: 403 });
 
   const { id } = await params;
