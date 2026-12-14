@@ -207,6 +207,7 @@ export const DELETE = withWorkspace(
       .delete()
       .in("id", parsed.data.ids)
       .eq("workspace_id", ctx.workspaceId)
+      .eq("suppressed", false)
       .select("id");
 
     if (error) {
