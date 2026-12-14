@@ -101,6 +101,8 @@ describe("drainCampaignJob", () => {
 
     expect(result.interrupted).toBe(true);
     expect(result.remaining).toBe(4200);
+    expect(result.sentCount).toBe(800);
+    expect(updates.find(u => "sent_so_far" in u)?.sent_so_far).toBe(800);
 
     const status = updates.find((u) => "status" in u);
     // Must stay "sending" - this is exactly what campaigns/recover looks for.
