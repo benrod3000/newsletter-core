@@ -145,18 +145,17 @@ export const GET = withWorkspace<{ workspaceId: string }>(
     // ── Campaigns in this window and the preceding one ───────────────────────
     // Sent campaigns are stamped with last_sent_at; fall back to created_at for
     // rows that predate that column being populated.
-    const { data: campaignRows, error: campaignErr } = await supabase
-      .from("campaigns")
-      .select("id, title, sent_count, last_sent_at, created_at")
-      .eq("workspace_id", workspaceId)
-      .eq("status", "sent")
-      .order("last_sent_at", { ascending: false })
-      .limit(500);
-
-    if (campaignErr) {
-      console.error("Analytics campaign fetch error:", campaignErr);
-      return apiInternalError("Failed to load campaigns");
-    }
+    const campaignRows = await fetchAllRows((afterId, pageSize) => {
+      let q = supabase.from("campaigns")
+        .select("id, title, sent_count, last_sent_at, created_at")
+        .eq("workspace_id", workspaceId)
+        .eq("status", "sent")
+        .or(`last_sent_at.gte.${priorStartDate.toISOString()},and(last_sent_at.is.null,created_at.gte.${priorStartDate.toISOString()})`)
+        .order("id", { ascending: true })
+        .limit(pageSize);
+      if (afterId) q = q.gt("id", String(afterId));
+      return q;
+    }, { hardCap: 10000 });
 
     const sentAtOf = (c: CampaignRow) => new Date(c.last_sent_at || c.created_at).getTime();
     const all = (campaignRows || []) as CampaignRow[];
@@ -170,32 +169,23 @@ export const GET = withWorkspace<{ workspaceId: string }>(
     // open. (The materialized view double-counted these via a cartesian join.)
     const relevantIds = [...current, ...previous].map((c) => c.id);
     const events: EventRow[] = [];
-    let truncated = (campaignRows?.length ?? 0) >= 500;
-
-    if (relevantIds.length > 0) {
-      let from = 0;
-      // Paginate: an unbounded select caps at ~1000 rows and silently undercounts.
-      for (;;) {
-        const { data: page, error: evErr } = await supabase
-          .from("campaign_events")
-          .select("campaign_id, event_type, email, subscriber_id")
+    // Bound URL length and use stable keyset pagination within each batch.
+    for (let i = 0; i < relevantIds.length; i += 100) {
+      const ids = relevantIds.slice(i, i + 100);
+      const page = await fetchAllRows((afterId, pageSize) => {
+        let q = supabase.from("campaign_events")
+          .select("id, campaign_id, event_type, email, subscriber_id")
           .eq("workspace_id", workspaceId)
-          .in("campaign_id", relevantIds)
+          .in("campaign_id", ids)
           .in("event_type", ["open", "click"])
           .lt("occurred_at", new Date(now).toISOString())
           .order("id", { ascending: true })
-          .range(from, from + EVENT_PAGE - 1);
-
-        if (evErr) {
-          console.error("Analytics event fetch error:", evErr);
-          return apiInternalError("Failed to load engagement events");
-        }
-        const rows = (page || []) as EventRow[];
-        events.push(...rows);
-        if (rows.length < EVENT_PAGE) break;
-        from += EVENT_PAGE;
-        if (events.length >= EVENT_CAP) { truncated = true; break; }
-      }
+          .limit(pageSize);
+        if (afterId != null) q = q.gt("id", String(afterId));
+        return q;
+      }, { pageSize: EVENT_PAGE, hardCap: EVENT_CAP - events.length });
+      events.push(...page as EventRow[]);
+      if (events.length >= EVENT_CAP) return apiInternalError("Analytics exceeds the current reporting limit");
     }
 
     /*
@@ -210,7 +200,6 @@ export const GET = withWorkspace<{ workspaceId: string }>(
      * open and click the tracking routes write. The email fallback keeps legacy rows
      * that predate it counting as they always did.
      */
-    if (truncated) return apiInternalError("Analytics exceeds the current reporting limit");
     const uniq = new Map<string, Set<string>>(); // `${campaignId}:${type}` -> subscribers
     for (const e of events) {
       const who = e.subscriber_id ?? (e.email ? `email:${e.email}` : null);
@@ -331,7 +320,7 @@ export const GET = withWorkspace<{ workspaceId: string }>(
         days,
         start: startDate.toISOString(),
         previous_start: priorStartDate.toISOString(),
-        truncated,
+        truncated: false,
       },
     });
   } catch (error) {
