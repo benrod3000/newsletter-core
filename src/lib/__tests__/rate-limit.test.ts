@@ -12,13 +12,14 @@ vi.mock("@upstash/redis", () => ({
 beforeEach(() => {
   vi.resetModules();
   evalMock.mockReset();
-  process.env.UPSTASH_REDIS_REST_URL = "https://example.upstash.io";
-  process.env.UPSTASH_REDIS_REST_TOKEN = "token";
+  vi.stubEnv("KV_REST_API_URL", undefined);
+  vi.stubEnv("KV_REST_API_TOKEN", undefined);
+  vi.stubEnv("UPSTASH_REDIS_REST_URL", "https://example.upstash.io");
+  vi.stubEnv("UPSTASH_REDIS_REST_TOKEN", "token");
 });
 
 afterEach(() => {
-  delete process.env.UPSTASH_REDIS_REST_URL;
-  delete process.env.UPSTASH_REDIS_REST_TOKEN;
+  vi.unstubAllEnvs();
 });
 
 describe("rateLimit - Lua reply parsing", () => {
