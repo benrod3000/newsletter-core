@@ -53,7 +53,7 @@ async function unsubscribeByToken(token: string): Promise<boolean> {
 
   if (error) {
     logError(error, { route: "unsubscribe" });
-    return false;
+    throw new Error("Could not record unsubscribe");
   }
 
   if ((data?.length ?? 0) > 0) return true;
@@ -69,7 +69,7 @@ async function unsubscribeByToken(token: string): Promise<boolean> {
 
   if (readError) {
     logError(readError, { route: "unsubscribe.recheck" });
-    return false;
+    throw new Error("Could not verify unsubscribe");
   }
 
   return Boolean(existing);
@@ -84,8 +84,8 @@ export async function POST(req: NextRequest) {
   // One-click path: token in query string (List-Unsubscribe-Post header)
   if (queryToken) {
     try {
-      await unsubscribeByToken(queryToken.trim());
-      return new NextResponse(null, { status: 200 });
+      const removed = await unsubscribeByToken(queryToken.trim());
+      return new NextResponse(null, { status: removed ? 200 : 404 });
     } catch (err) {
       logError(err, { route: "unsubscribe.one-click" });
       return new NextResponse(null, { status: 500 });
