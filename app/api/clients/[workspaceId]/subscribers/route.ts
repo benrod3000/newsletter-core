@@ -20,7 +20,7 @@ const bulkDeleteSchema = z.object({
  * Query params:
  * - limit: number (default 100)
  * - offset: number (default 0)
- * - status: "confirmed" | "pending" | "unsubscribed" | "active" | "at_risk" | "cold"
+ * - status: "confirmed" | "pending" | "unsubscribed" | "suppressed" | "active" | "at_risk" | "cold"
  * - near_lat / near_lng / radius: radius query (miles, default 10)
  * - joined_after / joined_before, search
  *
@@ -61,9 +61,10 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
     const joinedBefore = url.searchParams.get("joined_before");
 
     const filtered = rows.filter((s) => {
-      if (status === "confirmed" && !s.confirmed) return false;
-      if (status === "pending" && s.confirmed) return false;
-      if (status === "unsubscribed" && !s.suppressed) return false;
+      if (status === "confirmed" && (!s.confirmed || s.suppressed)) return false;
+      if (status === "pending" && (s.confirmed || s.suppressed)) return false;
+      if (status === "unsubscribed" && (!s.suppressed || s.suppressed_reason !== "unsubscribe")) return false;
+      if (status === "suppressed" && !s.suppressed) return false;
       if ((status === "active" || status === "at_risk" || status === "cold") && s.health_score !== status) return false;
       if (joinedAfter && s.created_at < joinedAfter) return false;
       if (joinedBefore && s.created_at > `${joinedBefore}T23:59:59`) return false;
@@ -85,9 +86,10 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
     .select("*", { count: "exact" })
     .eq("workspace_id", ctx.workspaceId);
 
-  if (status === "confirmed") query = query.eq("confirmed", true);
-  else if (status === "pending") query = query.eq("confirmed", false);
-  else if (status === "unsubscribed") query = query.eq("unsubscribed", true);
+  if (status === "confirmed") query = query.eq("confirmed", true).eq("suppressed", false);
+  else if (status === "pending") query = query.eq("confirmed", false).eq("suppressed", false);
+  else if (status === "unsubscribed") query = query.eq("suppressed", true).eq("suppressed_reason", "unsubscribe");
+  else if (status === "suppressed") query = query.eq("suppressed", true);
   else if (status === "active" || status === "at_risk" || status === "cold") {
     query = query.eq("health_score", status);
   }
