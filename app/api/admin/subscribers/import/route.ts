@@ -158,7 +158,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "No valid rows found.", skipped }, { status: 422 });
   }
 
-  // Upsert in batches of 100 (update existing, insert new)
+  // Insert in batches of 100. Existing workspace/email pairs are not updated:
+  // import must never undo unsubscribe, suppression, or consent history.
   let processed = 0;
   const BATCH = 100;
   for (let i = 0; i < rows.length; i += BATCH) {
@@ -169,7 +170,7 @@ export async function POST(req: NextRequest) {
       // (migration 024). Conflicting on "email" alone matched, or failed
       // against, rows belonging to other workspaces - the same cross-tenant
       // mistake already fixed in /api/subscribe and the SendGrid webhook.
-      .upsert(batch as TablesInsert<"subscribers">[], { onConflict: "workspace_id,email", ignoreDuplicates: false })
+      .upsert(batch as TablesInsert<"subscribers">[], { onConflict: "workspace_id,email", ignoreDuplicates: true })
       .select("id");
     if (error) {
       return NextResponse.json({ error: `Import failed at row ${i + 1}: ${error.message}` }, { status: 500 });
@@ -180,6 +181,7 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({
     ok: true,
     processed,
+    notAdded: rows.length - processed,
     skipped: skipped.length,
     skippedDetails: skipped.slice(0, 20),
     warnings: warnings.length,
