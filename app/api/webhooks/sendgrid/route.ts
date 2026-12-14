@@ -97,6 +97,27 @@ export async function POST(req: NextRequest) {
       }
       const occurredAt = new Date(timestamp).toISOString();
       const reason = event.event === "spamreport" ? "complaint" : event.event;
+      if (process.env.SENDGRID_ATOMIC_EVENTS === "true") {
+        const { data: outcome, error } = await supabase.rpc("process_provider_suppression", {
+          p_event_id: sendGridEventId({
+            workspaceId: subscriber.workspace_id, campaignId: event.campaign_id ?? "",
+            subscriberId: subscriber.id, eventType: reason, occurredAt,
+            providerEventId: typeof event.sg_event_id === "string" ? event.sg_event_id : undefined,
+            messageId: typeof event.sg_message_id === "string" ? event.sg_message_id : undefined,
+          }),
+          p_workspace_id: subscriber.workspace_id,
+          p_campaign_id: event.campaign_id ?? null,
+          p_subscriber_id: subscriber.id,
+          p_email: email,
+          p_event_type: reason,
+          p_occurred_at: occurredAt,
+        });
+        if (error) throw error;
+        if (outcome === "applied") processed++;
+        else if (outcome === "duplicate" || outcome === "stale" || outcome === "unattributable") skipped++;
+        else throw new Error("Unexpected provider event result");
+        continue;
+      }
       const { error: suppressionError } = await supabase.from("subscribers")
         .update({ suppressed: true, suppressed_reason: reason, suppressed_at: occurredAt })
         .eq("id", subscriber.id)
