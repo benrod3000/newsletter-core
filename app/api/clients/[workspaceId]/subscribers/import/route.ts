@@ -41,7 +41,8 @@ export const maxDuration = 60;
  *
  * Body: { csv: string, confirmed?: boolean }
  *
- * Parses CSV with header row, maps columns, upserts by email.
+ * Parses CSV with header row and inserts only new email addresses. Existing
+ * subscriber records are never overwritten, preserving withdrawal of consent.
  */
 const CONSENT_ATTESTATION =
   "Imported by a workspace member who confirmed these contacts gave permission to be emailed.";
@@ -67,6 +68,9 @@ export const POST = withWorkspace<{ workspaceId: string }>(
   }
 
   const headers = parseCSVLine(lines[0]).map(normalizeHeader);
+  if (headers.filter((header) => header === "email").length !== 1) {
+    return NextResponse.json({ error: "CSV must have exactly one email column" }, { status: 422 });
+  }
   const rows = lines.slice(1).map(parseCSVLine);
 
   if (rows.length > MAX_ROWS_PER_REQUEST) {
@@ -209,6 +213,9 @@ export const POST = withWorkspace<{ workspaceId: string }>(
     );
   }
 
+  // Imports are insert-only for an existing workspace/email pair. Updating a
+  // matching row could silently restore consent, confirmation, or mailable
+  // status after an unsubscribe. Profile edits require a separate explicit flow.
   // Batched rather than one round trip per row. The previous version awaited a
   // separate Supabase call for every line, so a full file meant one sequential
   // request per contact - slow enough to risk the function timeout by itself.
@@ -220,7 +227,7 @@ export const POST = withWorkspace<{ workspaceId: string }>(
       .from("subscribers")
       // Rows are built field by field from the CSV header allowlist, which is
       // what keeps the keys valid; that mapping is what loses the static type.
-      .upsert(batch as TablesInsert<"subscribers">[], { onConflict: "workspace_id,email" })
+      .upsert(batch as TablesInsert<"subscribers">[], { onConflict: "workspace_id,email", ignoreDuplicates: true })
       .select("id");
 
     // Fail loudly. This previously collected per-row errors into `skipped` and
@@ -243,13 +250,14 @@ export const POST = withWorkspace<{ workspaceId: string }>(
     workspace_id: workspaceId,
     user_id: ctx.userId,
     action: AUDIT_ACTIONS.SUBSCRIBER_IMPORTED,
-    details: { processed, duplicates, skipped: skipped.length },
+    details: { processed, existing: toUpsert.length - processed, duplicates, skipped: skipped.length },
     ip_address: ip,
     user_agent: ua,
   });
 
   return NextResponse.json({
     processed,
+    existing: toUpsert.length - processed,
     duplicates,
     skipped: skipped.length,
     skippedDetails: skipped.slice(0, 20),
