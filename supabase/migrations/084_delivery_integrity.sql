@@ -124,3 +124,16 @@ $function$;
 
 REVOKE ALL ON FUNCTION public.claim_campaign_recipients(uuid, integer, integer, integer, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.claim_campaign_recipients(uuid, integer, integer, integer, text) TO service_role;
+
+-- Reconcile SECURITY DEFINER grants in a fresh schema. Production already has
+-- these privileges revoked; migration-only local databases must be equally safe.
+-- Explicitly revoke all client roles, not just PUBLIC, because older database
+-- histories can retain a direct grant when a function is replaced.
+REVOKE ALL ON FUNCTION public.campaign_audience(uuid, text, uuid, text, text[], text[], double precision, double precision, double precision, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.campaign_audience(uuid, text, uuid, text, text[], text[], double precision, double precision, double precision, text) TO service_role;
+REVOKE ALL ON FUNCTION public.enqueue_campaign_recipients(uuid, uuid, text, uuid, text, text[], text[], double precision, double precision, double precision, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.enqueue_campaign_recipients(uuid, uuid, text, uuid, text[], text[], double precision, double precision, double precision, text) TO service_role;
+REVOKE ALL ON FUNCTION public.defer_campaign_recipients(uuid, uuid[]) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.defer_campaign_recipients(uuid, uuid[]) TO service_role;
+REVOKE ALL ON FUNCTION public.claim_campaign_recipients(uuid, integer, integer, integer, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.claim_campaign_recipients(uuid, integer, integer, integer, text) TO service_role;
