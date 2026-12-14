@@ -98,3 +98,8 @@ export function campaignOutcome(result: { sentCount: number; failedCount: number
       : failedCount > 0 ? `${failedCount} recipient(s) failed` : null,
   };
 }
+
+/** Legacy claims without a timestamp cannot safely identify an attempt. */
+export function belongsToAttempt(jobStarted: string | null, claimStarted: string | null): boolean {
+  return !!jobStarted && !!claimStarted && Date.parse(jobStarted) >= Date.parse(claimStarted);
+}
