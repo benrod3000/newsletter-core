@@ -96,12 +96,13 @@ export const GET = withWorkspace<{ workspaceId: string }>(
      * fetched, and paged, because bucketing by day needs the individual timestamps
      * and PostgREST cannot GROUP BY.
      */
-    const [{ count: newSubscribersCount }, { count: prevNewSubscribersCount }] = await Promise.all([
+    const [{ count: newSubscribersCount, error: newCountError }, { count: prevNewSubscribersCount, error: priorCountError }] = await Promise.all([
       supabase
         .from("subscribers")
         .select("id", { count: "exact", head: true })
         .eq("workspace_id", workspaceId)
-        .gte("created_at", startDate.toISOString()),
+        .gte("created_at", startDate.toISOString())
+        .lt("created_at", new Date(now).toISOString()),
       supabase
         .from("subscribers")
         .select("id", { count: "exact", head: true })
@@ -110,11 +111,12 @@ export const GET = withWorkspace<{ workspaceId: string }>(
         .lt("created_at", startDate.toISOString()),
     ]);
 
+    if (newCountError || priorCountError) return apiInternalError("Failed to count subscriber growth");
     const newSubscribers = newSubscribersCount ?? 0;
     const prevNewSubscribers = prevNewSubscribersCount ?? 0;
 
     const growthBuckets: Record<string, number> = {};
-    for (let i = 0; i < days; i++) {
+    for (let i = 0; i <= days; i++) {
       const d = new Date(startDate);
       d.setUTCDate(d.getUTCDate() + i);
       growthBuckets[d.toISOString().slice(0, 10)] = 0;
@@ -126,6 +128,7 @@ export const GET = withWorkspace<{ workspaceId: string }>(
         .select("id, created_at")
         .eq("workspace_id", workspaceId)
         .gte("created_at", startDate.toISOString())
+        .lt("created_at", new Date(now).toISOString())
         .order("id", { ascending: true })
         .limit(pageSize);
       if (afterId) q = q.gt("id", afterId);
@@ -157,7 +160,7 @@ export const GET = withWorkspace<{ workspaceId: string }>(
 
     const sentAtOf = (c: CampaignRow) => new Date(c.last_sent_at || c.created_at).getTime();
     const all = (campaignRows || []) as CampaignRow[];
-    const current = all.filter((c) => sentAtOf(c) >= startDate.getTime());
+    const current = all.filter((c) => sentAtOf(c) >= startDate.getTime() && sentAtOf(c) < now);
     const previous = all.filter(
       (c) => sentAtOf(c) >= priorStartDate.getTime() && sentAtOf(c) < startDate.getTime()
     );
@@ -167,7 +170,7 @@ export const GET = withWorkspace<{ workspaceId: string }>(
     // open. (The materialized view double-counted these via a cartesian join.)
     const relevantIds = [...current, ...previous].map((c) => c.id);
     const events: EventRow[] = [];
-    let truncated = false;
+    let truncated = (campaignRows?.length ?? 0) >= 500;
 
     if (relevantIds.length > 0) {
       let from = 0;
@@ -176,13 +179,16 @@ export const GET = withWorkspace<{ workspaceId: string }>(
         const { data: page, error: evErr } = await supabase
           .from("campaign_events")
           .select("campaign_id, event_type, email, subscriber_id")
+          .eq("workspace_id", workspaceId)
           .in("campaign_id", relevantIds)
           .in("event_type", ["open", "click"])
+          .lt("occurred_at", new Date(now).toISOString())
+          .order("id", { ascending: true })
           .range(from, from + EVENT_PAGE - 1);
 
         if (evErr) {
           console.error("Analytics event fetch error:", evErr);
-          break;
+          return apiInternalError("Failed to load engagement events");
         }
         const rows = (page || []) as EventRow[];
         events.push(...rows);
@@ -204,6 +210,7 @@ export const GET = withWorkspace<{ workspaceId: string }>(
      * open and click the tracking routes write. The email fallback keeps legacy rows
      * that predate it counting as they always did.
      */
+    if (truncated) return apiInternalError("Analytics exceeds the current reporting limit");
     const uniq = new Map<string, Set<string>>(); // `${campaignId}:${type}` -> subscribers
     for (const e of events) {
       const who = e.subscriber_id ?? (e.email ? `email:${e.email}` : null);
@@ -288,18 +295,19 @@ export const GET = withWorkspace<{ workspaceId: string }>(
         clicksQuery = clicksQuery.lt("occurred_at", to.toISOString());
       }
 
-      const [{ count: submissions }, { count: clicks }] = await Promise.all([
+      const [{ count: submissions, error: submissionsError }, { count: clicks, error: clicksError }] = await Promise.all([
         submissionsQuery,
         clicksQuery,
       ]);
 
+      if (submissionsError || clicksError) throw new Error("Failed to load capture form counts");
       const s = submissions ?? 0;
       const c = clicks ?? 0;
       return { submissions: s, clicks: c, click_rate: s > 0 ? (c / s) * 100 : 0 };
     };
 
     const [leadMagnet, prevLeadMagnet] = await Promise.all([
-      leadMagnetWindow(startDate, null),
+      leadMagnetWindow(startDate, new Date(now)),
       leadMagnetWindow(priorStartDate, startDate),
     ]);
 
