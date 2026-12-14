@@ -99,8 +99,23 @@ describe("fetchAllRows", () => {
       error: null,
     }));
 
-    await expect(fetchAllRows(stuck, { pageSize: 100, hardCap: 500 })).rejects.toBeInstanceOf(
-      PaginationCapExceeded
-    );
+    await expect(fetchAllRows(stuck, { pageSize: 100, hardCap: 500 })).rejects.toThrow("cursor did not advance");
+    expect(stuck).toHaveBeenCalledTimes(2);
+  });
+  it("accepts a result exactly at the cap including a full last page", async () => {
+    expect(await fetchAllRows(pager(rows(200)), { pageSize: 100, hardCap: 200 })).toHaveLength(200);
+  });
+
+  it("rejects overflow even when the last original page would be short", async () => {
+    await expect(fetchAllRows(pager(rows(151)), { pageSize: 100, hardCap: 150 })).rejects.toBeInstanceOf(PaginationCapExceeded);
+  });
+
+  it("accepts an exact cap that is not a multiple of page size", async () => {
+    expect(await fetchAllRows(pager(rows(150)), { pageSize: 100, hardCap: 150 })).toHaveLength(150);
+  });
+
+  it("handles an empty zero cap but rejects any matching row", async () => {
+    expect(await fetchAllRows(pager([]), { hardCap: 0 })).toEqual([]);
+    await expect(fetchAllRows(pager(rows(1)), { hardCap: 0 })).rejects.toBeInstanceOf(PaginationCapExceeded);
   });
 });
