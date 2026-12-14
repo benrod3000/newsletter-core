@@ -23,7 +23,7 @@ vi.mock("@/lib/supabase", () => ({
           error: null,
           data: table === "campaign_jobs" ? { id: state.latest }
             : table === "clients" ? { sandbox_mode: true }
-            : { id: "campaign", workspace_id: "workspace", status: "sending", updated_at: state.updated, last_sent_at: "2025-12-31T00:00:00Z" },
+            : { id: "campaign", workspace_id: "workspace", status: "sending", updated_at: state.updated, last_sent_at: "2025-12-31T00:00:00Z", delivery_attempt_id: "attempt" },
         }),
         then: (resolve: (v: unknown) => void) => {
           if (write) {
@@ -32,7 +32,7 @@ vi.mock("@/lib/supabase", () => ({
             resolve({ data: null, error: null });
           } else {
             resolve({ error: null, data: table === "campaign_jobs" && selection.includes("channel")
-              ? [{ id: "old-job", campaign_id: "campaign", workspace_id: "workspace", started_at: "2026-01-01T00:00:00Z", channel: "email" }] : [] });
+              ? [{ id: "old-job", campaign_id: "campaign", workspace_id: "workspace", started_at: "2026-01-01T00:00:00Z", channel: "email", delivery_attempt_id: "attempt", delivery_snapshot: { subject: "Original", message: "Original body", messageHtml: "", messageCss: "", baseUrl: "https://example.invalid", fromEmail: "sender@example.invalid", fromName: "Test", provider: "sandbox", sandbox: true } }] : [] });
           }
         },
       };
@@ -64,6 +64,7 @@ describe("campaign recovery route", () => {
     });
     expect((await GET(request)).status).toBe(200);
     expect(state.drain).toHaveBeenCalledOnce();
+    expect(state.drain).toHaveBeenCalledWith(expect.objectContaining({ subject: "Original", message: "Original body" }));
     expect(state.filters).toContain("updated_at");
     expect(state.writes).toBe(0);
   });
