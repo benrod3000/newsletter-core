@@ -1,3 +1,4 @@
+import { deliveryConfigFingerprint } from "@/lib/delivery-config-fingerprint";
 import { getSupabaseClient } from "@/lib/supabase";
 import { checkSendingLimit } from "@/lib/sending-limits";
 import {
@@ -266,7 +267,7 @@ export async function sendCampaignBlast(
   }
   const { fromEmail, fromName, dispatchConfig, branding } = sender;
 
-  const snapshot = { subject: params.subject, message: params.message, messageHtml: params.messageHtml, messageCss: params.messageCss, baseUrl: params.baseUrl, fromEmail, fromName, branding, provider: dispatchConfig.provider, sandbox: dispatchConfig.sandbox === true, smsBody: params.smsBody ?? null, smsFrom: smsSender?.smsFrom ?? null };
+  const snapshot = { subject: params.subject, message: params.message, messageHtml: params.messageHtml, messageCss: params.messageCss, baseUrl: params.baseUrl, fromEmail, fromName, branding, provider: dispatchConfig.provider, configFingerprint: deliveryConfigFingerprint(dispatchConfig), smsFingerprint: smsSender ? deliveryConfigFingerprint(smsSender.smsConfig) : null, sandbox: dispatchConfig.sandbox === true, smsBody: params.smsBody ?? null, smsFrom: smsSender?.smsFrom ?? null };
   const { error: snapshotError } = await supabase.from("campaign_jobs").update({ delivery_snapshot: JSON.parse(JSON.stringify(snapshot)) }).eq("id", jobId).is("delivery_snapshot", null);
   if (snapshotError) throw new Error("Could not persist delivery snapshot");
   const result = await drainCampaignJob({
