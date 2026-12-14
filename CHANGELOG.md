@@ -23,3 +23,6 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 - Authenticated browser acceptance, real provider integration testing, and backup restoration rehearsal are outstanding. These changes do not constitute a production-readiness certification.
 - OAuth identity verification ([#20](https://github.com/benrod3000/newsletter-core/pull/20)) passed CI and was merged, but is not yet verified on the production alias.
 
+### Deployment confirmation (later December 14)
+
+- OAuth identity verification ([#20](https://github.com/benrod3000/newsletter-core/pull/20)) is confirmed on the production alias at commit `b866ef6926eaa373622de48f393be644fb49d362` (READY). Google identities require explicit email verification, and unsuccessful or ambiguous account lookups are rejected. Full provider sign-in and signup acceptance still require testing.
