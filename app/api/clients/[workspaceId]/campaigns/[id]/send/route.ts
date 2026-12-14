@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { campaignOutcome } from "@/lib/campaign-lifecycle";
 import { NextResponse } from "next/server";
 import { isUuid } from "@/lib/route-params";
@@ -80,9 +81,10 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
     // here, and the loser's update matches no row because the status is no
     // longer draft/scheduled - so exactly one send proceeds.
     const claimStarted = new Date().toISOString();
+    const attemptId = randomUUID();
     const { data: claimed, error: claimError } = await supabase
       .from("campaigns")
-      .update({ status: "sending", last_sent_at: claimStarted, updated_by: ctx.email })
+      .update({ status: "sending", delivery_attempt_id: attemptId, last_sent_at: claimStarted, updated_by: ctx.email })
       .eq("id", id)
       .eq("workspace_id", ctx.workspaceId)
       .in("status", ["draft", "scheduled"])
@@ -110,7 +112,7 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
         messageCss: campaign.editor_css ?? "",
         audience: campaign.audience ?? "confirmed",
         geoFilter: parseGeoFilter(campaign.geo_filter),
-        campaignId: campaign.id,
+        campaignId: campaign.id, attemptId,
         baseUrl: getApiBaseUrl(req),
       });
 
@@ -129,7 +131,7 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
           updated_by: ctx.email,
         })
         .eq("id", id)
-        .eq("workspace_id", ctx.workspaceId).eq("status", "sending").eq("last_sent_at", claimStarted);
+        .eq("workspace_id", ctx.workspaceId).eq("status", "sending").eq("delivery_attempt_id", attemptId);
 
       await audit(req, ctx, AUDIT_ACTIONS.CAMPAIGN_SENT, {
         campaign_id: id,
@@ -165,7 +167,7 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
         .from("campaigns")
         .update({ status: "sending", last_error: message, updated_by: ctx.email })
         .eq("id", id)
-        .eq("workspace_id", ctx.workspaceId).eq("status", "sending").eq("last_sent_at", claimStarted);
+        .eq("workspace_id", ctx.workspaceId).eq("status", "sending").eq("delivery_attempt_id", attemptId);
 
       return NextResponse.json({ error: message }, { status: 500, headers: CORS });
     }
