@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 /**
  * Auto-clean is the only scheduled job that destroys customer data, so these
@@ -93,7 +93,10 @@ vi.mock("@/lib/audit-log", () => ({
 
 const { runAutoClean } = await import("../automations/auto-clean");
 
+afterEach(() => vi.unstubAllEnvs());
+
 beforeEach(() => {
+  vi.stubEnv("AUTO_CLEAN_ENABLED", "true");
   state.workspaces = [{ id: "ws-1" }];
   state.totalSubscribers = 1000;
   state.scoredSubscribers = 1000;
