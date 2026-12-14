@@ -1,0 +1,31 @@
+name: Full schema validation
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  schema:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.54.11
+      - name: Initialize disposable local project
+        run: |
+          if [ ! -f supabase/config.toml ]; then supabase init; fi
+          supabase start
+      - name: Audit local database security invariants
+        run: |
+          docker exec "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "SELECT * FROM public.security_invariants();" -c "DO \$\$ BEGIN IF EXISTS (SELECT 1 FROM public.security_invariants()) THEN RAISE EXCEPTION 'Security invariants failed'; END IF; END \$\$;"
+      - name: Generate local database types
+        run: supabase gen types typescript --local > /tmp/database.types.ts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: local-database-types
+          path: /tmp/database.types.ts
+      - name: Stop disposable project
+        if: always()
+        run: supabase stop --no-backup
