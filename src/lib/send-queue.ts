@@ -479,7 +479,18 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
         phone_number: sub.phone_number,
       };
 
+      const { data: fence, error: fenceError } = await supabase.from("campaign_job_recipients")
+        .update({ dispatch_started_at: new Date().toISOString() })
+        .eq("job_id", jobId).eq("subscriber_id", sub.subscriber_id)
+        .eq("workspace_id", workspaceId).eq("status", "pending")
+        .is("dispatch_started_at", null).select("subscriber_id").maybeSingle();
+      if (fenceError || !fence) return { id: sub.subscriber_id, success: false, held: true, error: "Dispatch requires reconciliation" };
       if (channel === "sms") {
+        const { data, error } = await supabase.from("subscribers")
+          .select("suppressed, sms_consent, phone_number").eq("id", sub.subscriber_id)
+          .eq("client_id", workspaceId).maybeSingle();
+        if (error || !data || data.suppressed !== false || data.sms_consent !== true || data.phone_number !== sub.phone_number)
+          return { id: sub.subscriber_id, success: false, error: "SMS consent unavailable or revoked" };
         // Built by the one SMS builder, for the same reason the email path uses
         // buildRecipientEmail: nothing that texts a subscriber may skip the
         // opt-out notice or the merge tags. SMS has no List-Unsubscribe header,
@@ -541,6 +552,7 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
     });
 
     for (const outcome of outcomes) {
+      if ("held" in outcome && outcome.held) continue;
       if (outcome.success) {
         sentIds.push(outcome.id);
         sentCount++;
@@ -562,6 +574,8 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
       // The rows stay claimed and become eligible again once claimed_at goes
       // stale, so nothing is lost - but it will be retried, so say so.
       logError(completeError, { scope: "send-queue.complete", jobId, batch: batch.length });
+      interrupted = true;
+      break;
     }
 
     // Persist cumulative progress only from durable recipient records below.
