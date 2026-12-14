@@ -35,6 +35,9 @@ vi.mock("@/lib/audit-log", () => ({
 }));
 
 const { POST } = await import("../../../app/api/clients/[workspaceId]/subscribers/import/route");
+const invoke = (req: NextRequest) => POST(req, {
+  params: Promise.resolve({ workspaceId: "11111111-1111-4111-8111-111111111111" }),
+});
 
 function request(csv: string, extra: Record<string, unknown> = {}) {
   return { json: async () => ({ csv, ...extra }) } as unknown as NextRequest;
@@ -51,7 +54,7 @@ describe("workspace subscriber CSV import", () => {
     // In a real database this email already exists and is suppressed. The
     // database returns no inserted rows for ON CONFLICT DO NOTHING.
     select.mockResolvedValue({ data: [], error: null });
-    const res = await POST(request("email,first_name\noptedout@example.com,Changed", {
+    const res = await invoke(request("email,first_name\noptedout@example.com,Changed", {
       confirmed: true,
       consent_confirmed: true,
     }));
@@ -68,7 +71,7 @@ describe("workspace subscriber CSV import", () => {
   });
 
   it("creates new imports without marketing consent unless separately attested", async () => {
-    const res = await POST(request("email\nnew@example.com", { confirmed: true }));
+    const res = await invoke(request("email\nnew@example.com", { confirmed: true }));
     expect(res.status).toBe(200);
     const [rows] = upsert.mock.calls[0];
     expect(rows[0].confirmed).toBe(true);
@@ -77,7 +80,7 @@ describe("workspace subscriber CSV import", () => {
   });
 
   it("deduplicates case-insensitive source emails within a chunk", async () => {
-    const res = await POST(request("email,first_name\nA@Example.com,First\na@example.com,Second"));
+    const res = await invoke(request("email,first_name\nA@Example.com,First\na@example.com,Second"));
     expect(await res.json()).toMatchObject({ processed: 1, duplicates: 1, existing: 0 });
     const [rows] = upsert.mock.calls[0];
     expect(rows).toHaveLength(1);
@@ -85,8 +88,8 @@ describe("workspace subscriber CSV import", () => {
   });
 
   it("rejects a missing or ambiguous email header before writing", async () => {
-    expect((await POST(request("first_name\nJane"))).status).toBe(422);
-    expect((await POST(request("email,email\na@example.com,b@example.com"))).status).toBe(422);
+    expect((await invoke(request("first_name\nJane"))).status).toBe(422);
+    expect((await invoke(request("email,email\na@example.com,b@example.com"))).status).toBe(422);
     expect(upsert).not.toHaveBeenCalled();
   });
 
@@ -95,7 +98,7 @@ describe("workspace subscriber CSV import", () => {
     select
       .mockResolvedValueOnce({ data: Array.from({ length: 500 }, (_, i) => ({ id: String(i) })), error: null })
       .mockResolvedValueOnce({ data: null, error: { message: "batch rejected" } });
-    const res = await POST(request(["email", ...lines].join("\n")));
+    const res = await invoke(request(["email", ...lines].join("\n")));
     expect(res.status).toBe(500);
     expect(await res.json()).toMatchObject({ processed: 500 });
     expect(upsert).toHaveBeenCalledTimes(2);
