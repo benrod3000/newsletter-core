@@ -17,7 +17,7 @@ export async function POST(req: NextRequest) {
   try {
     const { partial_token, code } = await req.json();
 
-    if (!partial_token || !code) {
+    if (typeof partial_token !== "string" || !partial_token || typeof code !== "string" || !/^(?:\d{6}|[a-fA-F0-9]{10})$/.test(code.trim())) {
       return NextResponse.json({ error: { code: "VALIDATION_ERROR", message: "Token and code are required" } }, { status: 400 });
     }
 
@@ -68,42 +68,53 @@ export async function POST(req: NextRequest) {
     const supabase = getSupabaseClient();
     const { data: user, error } = await supabase
       .from("workspace_users")
-      .select("totp_secret, totp_enabled, recovery_codes")
-      .eq("id", payload.userId)
+      .select("totp_secret, totp_enabled, recovery_codes, role, email")
+      .eq("id", payload.userId).eq("workspace_id", payload.workspaceId).eq("is_active", true)
       .single();
 
     if (error || !user) {
       return NextResponse.json({ error: { code: "NOT_FOUND", message: "User not found" } }, { status: 404 });
     }
 
+    if (user.role !== "owner" && user.role !== "editor" && user.role !== "viewer") {
+      return NextResponse.json({ error: { code: "ACCOUNT_UNAVAILABLE", message: "Account permissions could not be verified" } }, { status: 403 });
+    }
+
     if (!user.totp_enabled || !user.totp_secret) {
       return NextResponse.json({ error: { code: "NO_2FA", message: "2FA is not enabled" } }, { status: 400 });
     }
 
-    // Check recovery codes first. Hoisted so the null case is handled once:
-    // recovery_codes is nullable, and the spread below assumed it was not.
-    // Unreachable in practice (findIndex on [] returns -1) but only by accident.
+    // A recovery code is single-use. A compare-and-set write must succeed
+    // before issuing a session; a concurrent redemption or enrollment change
+    // must not authenticate the second caller.
     const recoveryCodes = user.recovery_codes ?? [];
     const recoveryIndex = recoveryCodes.findIndex((rc: string) => rc === code.trim().toUpperCase());
     if (recoveryIndex >= 0) {
       // Remove used recovery code
       const updatedCodes = [...recoveryCodes];
       updatedCodes.splice(recoveryIndex, 1);
-      await supabase.from("workspace_users").update({ recovery_codes: updatedCodes }).eq("id", payload.userId);
-    } else if (!verifyTOTP(code, user.totp_secret)) {
+      const { data: consumed, error: consumeError } = await supabase.from("workspace_users")
+        .update({ recovery_codes: updatedCodes })
+        .eq("id", payload.userId).eq("workspace_id", payload.workspaceId).eq("is_active", true)
+        .eq("totp_enabled", true).eq("totp_secret", user.totp_secret)
+        .filter("recovery_codes", "eq", `{${recoveryCodes.join(",")}}`)
+        .select("id").maybeSingle();
+      if (consumeError) return NextResponse.json({ error: { code: "VERIFICATION_UNAVAILABLE", message: "Could not verify recovery code. Try again." } }, { status: 503 });
+      if (!consumed) return NextResponse.json({ error: { code: "INVALID_CODE", message: "Code already used or security settings changed. Try again." } }, { status: 401 });
+    } else if (!verifyTOTP(code.trim(), user.totp_secret)) {
       logAudit({ workspace_id: payload.workspaceId, user_id: payload.userId, action: AUDIT_ACTIONS.LOGIN_FAILED, details: { reason: "invalid_totp" }, ip_address: ip, user_agent: ua });
       return NextResponse.json({ error: { code: "INVALID_CODE", message: "Invalid code. Try again." } }, { status: 401 });
     }
 
     const expiresIn = 86400 * 30;
-    const token = createClientJWT(payload.workspaceId, payload.userId, payload.email, payload.role, expiresIn);
+    const token = createClientJWT(payload.workspaceId, payload.userId, user.email, user.role, expiresIn);
 
     await recordLogin(payload.userId, { ip, ua });
 
     logAudit({ workspace_id: payload.workspaceId, user_id: payload.userId, action: AUDIT_ACTIONS.TOTP_VERIFIED, ip_address: ip, user_agent: ua });
 
     return NextResponse.json({
-      token, workspaceId: payload.workspaceId, email: payload.email, role: payload.role, expiresIn,
+      token, workspaceId: payload.workspaceId, email: user.email, role: user.role, expiresIn,
     }, { status: 200 });
   } catch (e: any) {
     console.error("[totp/verify] Error:", e?.message);
