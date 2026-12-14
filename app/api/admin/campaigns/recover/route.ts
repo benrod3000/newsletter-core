@@ -1,3 +1,4 @@
+import { campaignOutcome } from "@/lib/campaign-lifecycle";
 import { NextRequest } from "next/server";
 import { requireCronSecret } from "@/lib/cron-auth";
 import { apiSuccess, apiInternalError } from "@/lib/api-response";
@@ -51,6 +52,7 @@ export async function GET(req: NextRequest) {
       logError(jobsError, { scope: "recover.listJobs" });
       return apiInternalError("Failed to query campaign jobs");
     }
+    await reconcileStaleCampaigns(supabase, staleTime);
     if (!jobs?.length) {
       return apiSuccess({ recovered: 0, message: "No unfinished jobs" });
     }
@@ -165,6 +167,10 @@ export async function GET(req: NextRequest) {
         timeBudgetMs: Math.max(10_000, DRAIN_BUDGET_MS - (Date.now() - startedAt)),
       });
 
+      const { error: syncError } = await supabase.from("campaigns")
+        .update({ ...campaignOutcome(result), updated_by: "cron" })
+        .eq("id", campaign.id).eq("workspace_id", campaign.workspace_id).eq("status", "sending");
+      if (syncError) logError(syncError, { scope: "recover.syncCampaign", jobId: job.id });
       results.push({ jobId: job.id, sent: result.sentCount, remaining: result.remaining });
     }
 
@@ -188,4 +194,27 @@ async function closeJob(
     .from("campaign_jobs")
     .update({ status, completed_at: new Date().toISOString() })
     .eq("id", jobId);
+}
+
+/** Reconcile stale claims without automatically re-sending an ambiguous job. */
+async function reconcileStaleCampaigns(supabase: ReturnType<typeof getSupabaseClient>, staleTime: string) {
+  const { data: campaigns, error } = await supabase.from("campaigns")
+    .select("id, workspace_id, updated_at").eq("status", "sending")
+    .lt("updated_at", staleTime).order("updated_at").limit(MAX_JOBS_PER_RUN);
+  if (error) { logError(error, { scope: "recover.staleCampaigns" }); return; }
+  for (const campaign of campaigns ?? []) {
+    const { data: job, error: jobError } = await supabase.from("campaign_jobs")
+      .select("id, status, sent_so_far").eq("campaign_id", campaign.id)
+      .eq("workspace_id", campaign.workspace_id).order("started_at", { ascending: false })
+      .limit(1).maybeSingle();
+    if (jobError) { logError(jobError, { scope: "recover.staleJob" }); continue; }
+    if (job?.status === "sending") continue;
+    const outcome = job
+      ? campaignOutcome({ sentCount: job.sent_so_far ?? 0, failedCount: job.status === "failed" ? 1 : 0, remaining: 0 })
+      : { status: "draft", sent_count: 0, last_error: "Interrupted before job creation; review before retrying" };
+    const { error: updateError } = await supabase.from("campaigns").update({ ...outcome, scheduled_for: null, updated_by: "cron" })
+      .eq("id", campaign.id).eq("workspace_id", campaign.workspace_id)
+      .eq("status", "sending").eq("updated_at", campaign.updated_at);
+    if (updateError) logError(updateError, { scope: "recover.reconcileCampaign" });
+  }
 }
