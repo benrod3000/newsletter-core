@@ -58,3 +58,17 @@ are worth reading too. `audit:security` is the project-specific half an advisor
 cannot know: that `workspace_id` means tenant data, and that the public `assets`
 bucket is a deliberate egress decision rather than an oversight.
 
+## Release documentation is part of shipping
+
+Technical release notes live in `CHANGELOG.md`. For changes customers can see, also prepare or link a public entry in `benrod3000/newsletter` (`src/data/changelog.js`).
+
+For each meaningful release:
+
+1. Implement the change and add regression tests where practical.
+2. Add a concise dated changelog entry in the same PR. Describe the intended user-visible behavior in the public notes; describe technical changes and rollout constraints in backend notes. Preserve existing entries and group same-day changes. Never include secrets, customer data, exploit instructions or unverified performance claims.
+3. If release notes must wait for a coordinated deployment, link an existing follow-up PR or issue in the PR body using `Changelog: follow-up https://github.com/benrod3000/newsletter/pull/123 - reason` (either repository is allowed). Update the linked item after verification. For genuinely internal changes with no release-note value, use `Changelog: not needed - specific reason`. Tests-only and docs-only changes do not need a new entry.
+4. Run CI, merge only approved changes, and confirm the exact production deployment SHA and READY status on Vercel. Do not describe a pending deployment as live. If deployment fails, record the failure and correct the release note status.
+5. Before finishing a development session, compare all newly deployed commits across both repositories against both changelogs. Update missing notes, verify the public changelog deployment, and report pending items or blockers explicitly. If unable to verify deployment, do not claim it shipped.
+6. Keep the weekly reminder as a safety net, not a substitute for the release checklist.
+
+The Changelog check flags runtime changes without a note or a documented exception. Passing it is not proof that a release was deployed or that the note is accurate; review the content and production status separately.

@@ -1,0 +1,61 @@
+name: Changelog
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+permissions:
+  contents: read
+
+jobs:
+  release-notes:
+    name: Release notes check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check changed runtime paths and release notes
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import subprocess
+
+          notes = "CHANGELOG.md"
+          prefixes = ["app/","src/","supabase/migrations/"]
+          runtime_files = ["package.json","next.config.ts","next.config.js","next.config.mjs","middleware.ts","proxy.ts","instrumentation.ts","vercel.json","scripts/vercel-build.sh","scripts/vercel-should-build.sh"]
+          changed = subprocess.check_output([
+              "git", "diff", "--name-only", "--no-renames", "-z",
+              os.environ["BASE_SHA"] + "..." + os.environ["HEAD_SHA"],
+          ]).decode("utf-8", errors="surrogateescape").split("\0")
+
+          def runtime(path):
+              if path == notes or not path:
+                  return False
+              if any(part in {"__tests__", "__mocks__", "test", "tests", "fixtures"} for part in path.split("/")):
+                  return False
+              if re.search(r"\.(test|spec)\.[^.]+$", path) or path.endswith(".md"):
+                  return False
+              return path in runtime_files or any(path.startswith(prefix) for prefix in prefixes)
+
+          if not any(runtime(path) for path in changed):
+              print("Documentation/test-only or non-runtime change; no release entry required.")
+          elif notes in changed:
+              print("Release notes file changed; review content and verify deployment separately.")
+          else:
+              body = re.sub(r"<!--.*?-->", "", os.environ.get("PR_BODY", ""), flags=re.S)
+              internal = re.search(r"^Changelog: not needed - \S.+$", body, flags=re.M | re.I)
+              followup = re.search(r"^Changelog: follow-up https://github\.com/benrod3000/(?:newsletter|newsletter-core)/(?:pull|issues)/[1-9][0-9]* - \S.+$", body, flags=re.M | re.I)
+              if internal or followup:
+                  print("Documented changelog exception; verify rationale or linked follow-up in review.")
+              else:
+                  print("::error::Runtime files changed without release notes. Update CHANGELOG.md, or document a specific Changelog exception or linked follow-up in the PR body.")
+                  raise SystemExit(1)
+          PY
