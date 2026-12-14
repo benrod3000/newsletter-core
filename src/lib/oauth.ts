@@ -45,7 +45,7 @@ export async function getGoogleTokens(code: string): Promise<{ access_token: str
     }),
   });
   const tokens = await res.json();
-  if (!tokens.access_token) throw new Error("Failed to get Google tokens");
+  if (!res.ok || typeof tokens.access_token !== "string" || !tokens.access_token) throw new Error("Failed to get Google tokens");
 
   // Fetch user info
   const userRes = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
@@ -59,7 +59,7 @@ export async function getGoogleTokens(code: string): Promise<{ access_token: str
   // whoever presents an address gets that account. Without this check, registering
   // a provider account against someone else's address and never proving ownership
   // of it is enough to sign in as them.
-  if (!user.email || user.verified_email === false) {
+  if (!userRes.ok || typeof user.email !== "string" || !user.email.trim() || user.verified_email !== true) {
     throw new Error("Google account has no verified email address");
   }
 
@@ -81,7 +81,7 @@ export async function getGitHubTokens(code: string): Promise<{ access_token: str
     }),
   });
   const tokens = await res.json();
-  if (!tokens.access_token) throw new Error("Failed to get GitHub tokens");
+  if (!res.ok || typeof tokens.access_token !== "string" || !tokens.access_token) throw new Error("Failed to get GitHub tokens");
 
   // Fetch user info
   const [userRes, emailsRes] = await Promise.all([
@@ -94,11 +94,11 @@ export async function getGitHubTokens(code: string): Promise<{ access_token: str
   // had confirmed it, and fell back to the profile's public email, which is not
   // verified either - so an address the user never proved they own could be used
   // to match an existing account. See the note in getGoogleTokens.
-  const primaryEmail = Array.isArray(emails)
-    ? emails.find((e: { primary?: boolean; verified?: boolean; email?: string }) => e.primary && e.verified)?.email
+  const primaryEmail = userRes.ok && emailsRes.ok && Array.isArray(emails)
+    ? emails.find((e: { primary?: boolean; verified?: boolean; email?: string }) => e.primary === true && e.verified === true)?.email
     : undefined;
 
-  if (!primaryEmail) {
+  if (typeof primaryEmail !== "string" || !primaryEmail.trim()) {
     throw new Error("GitHub account has no verified primary email address");
   }
 
@@ -128,13 +128,18 @@ export async function findOrCreateOAuthUser(email: string, name: string): Promis
 
   // Check if user exists
   const checkRes = await fetch(
-    `${supabaseUrl}/rest/v1/workspace_users?select=id,workspace_id,email,role,totp_enabled&email=eq.${encodeURIComponent(email)}&limit=1`,
+    `${supabaseUrl}/rest/v1/workspace_users?select=id,workspace_id,email,role,totp_enabled,is_active&email=eq.${encodeURIComponent(email.trim().toLowerCase())}&limit=2`,
     { headers: auth }
   );
   const existing = await checkRes.json();
 
-  if (existing && existing.length > 0) {
+  if (!checkRes.ok || !Array.isArray(existing)) throw new Error("Could not verify existing account");
+  if (existing.length > 1) throw new Error("Multiple workspaces match this email; sign in with your workspace credentials");
+  if (existing.length > 0) {
     const user = existing[0];
+    if (user.is_active !== true || !user.id || !user.workspace_id || !["owner", "editor", "viewer"].includes(user.role)) {
+      throw new Error("Account unavailable");
+    }
     if (user.totp_enabled) {
       // Audience "totp_pending" - no workspace access until the second factor
       // is exchanged at /api/auth/totp/verify. Deliberately not returned as
