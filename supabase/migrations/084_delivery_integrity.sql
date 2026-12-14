@@ -132,7 +132,7 @@ GRANT EXECUTE ON FUNCTION public.claim_campaign_recipients(uuid, integer, intege
 REVOKE ALL ON FUNCTION public.campaign_audience(uuid, text, uuid, text, text[], text[], double precision, double precision, double precision, text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.campaign_audience(uuid, text, uuid, text, text[], text[], double precision, double precision, double precision, text) TO service_role;
 REVOKE ALL ON FUNCTION public.enqueue_campaign_recipients(uuid, uuid, text, uuid, text, text[], text[], double precision, double precision, double precision, text) FROM PUBLIC, anon, authenticated;
-GRANT EXECUTE ON FUNCTION public.enqueue_campaign_recipients(uuid, uuid, text, uuid, text[], text[], double precision, double precision, double precision, text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.enqueue_campaign_recipients(uuid, uuid, text, uuid, text, text[], text[], double precision, double precision, double precision, text) TO service_role;
 REVOKE ALL ON FUNCTION public.defer_campaign_recipients(uuid, uuid[]) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.defer_campaign_recipients(uuid, uuid[]) TO service_role;
 REVOKE ALL ON FUNCTION public.claim_campaign_recipients(uuid, integer, integer, integer, text) FROM PUBLIC, anon, authenticated;
