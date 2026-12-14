@@ -163,7 +163,7 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
       // are conditions the operator can fix and try again.
       await supabase
         .from("campaigns")
-        .update({ status: "draft", last_error: message, updated_by: ctx.email })
+        .update({ status: "sending", last_error: message, updated_by: ctx.email })
         .eq("id", id)
         .eq("workspace_id", ctx.workspaceId).eq("status", "sending").eq("last_sent_at", claimStarted);
 
