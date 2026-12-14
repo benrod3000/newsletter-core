@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { withWorkspace } from "@/lib/with-workspace";
 import { logError } from "@/lib/logger";
+import { fetchAllRows } from "@/lib/paginate";
 import {
   isWidgetSize,
   WIDGET_SIZES,
@@ -17,43 +18,36 @@ import { audit, AUDIT_ACTIONS } from "@/lib/audit-log";
  * Returns: { widgets: [...] }
  */
 export const GET = withWorkspace(async ({ ctx, db }) => {
-  const { data, error } = await db
-    .from("widgets")
-    .select("*")
-    .eq("workspace_id", ctx.workspaceId)
-    .order("created_at", { ascending: false });
-
-  if (error) {
-    logError(error, { route: "clients.widgets.list", workspaceId: ctx.workspaceId });
-    return NextResponse.json({ error: "Failed to fetch widgets" }, { status: 500 });
-  }
-
-  const widgetIds = (data || []).map((w) => w.id);
-  const counts: Record<string, number> = {};
-
-  if (widgetIds.length > 0) {
-    // NOTE: this pulls one row per submission and counts them in Node. Fine at
-    // demo volume, the same shape as the analytics scan the architecture doc
-    // calls out, and it will need the same fix - an aggregate in the database
-    // rather than a fetch-and-count. Left as-is here to keep this a tenancy
-    // change rather than a performance one.
-    const { data: countData, error: countError } = await db
-      .from("widget_submissions")
-      .select("widget_id")
-      .in("widget_id", widgetIds);
-
-    if (countError) {
-      logError(countError, { route: "clients.widgets.counts", workspaceId: ctx.workspaceId });
-    } else {
-      for (const row of countData ?? []) {
-        counts[row.widget_id] = (counts[row.widget_id] || 0) + 1;
-      }
+  try {
+    // Keyset page the parent rows as well: PostgREST's response cap must not
+    // silently make forms disappear. An exact aggregate per parent avoids
+    // transferring every submission to Node merely to count it.
+    const rows = await fetchAllRows<{ id: string; created_at: string | null }>(
+      (after, size) => {
+        let q = db.from("widgets").select("*").eq("workspace_id", ctx.workspaceId)
+          .order("id").limit(size);
+        if (after !== null) q = q.gt("id", after);
+        return q;
+      }, { hardCap: 1000 }
+    );
+    const widgets = [];
+    // Bound concurrency to avoid a burst of count queries on large workspaces.
+    for (let i = 0; i < rows.length; i += 8) {
+      const batch = await Promise.all(rows.slice(i, i + 8).map(async (w) => {
+        const { count, error } = await db.from("widget_submissions")
+          .select("id", { count: "exact", head: true })
+          .eq("workspace_id", ctx.workspaceId).eq("widget_id", w.id);
+        if (error || count === null) throw new Error("Submission count unavailable");
+        return { ...w, submission_count: count };
+      }));
+      widgets.push(...batch);
     }
+    widgets.sort((a, b) => (b.created_at ?? "").localeCompare(a.created_at ?? "") || a.id.localeCompare(b.id));
+    return NextResponse.json({ widgets }, { status: 200 });
+  } catch (error) {
+    logError(error, { route: "clients.widgets.list", workspaceId: ctx.workspaceId });
+    return NextResponse.json({ error: "Could not load complete capture form statistics. Try again." }, { status: 503 });
   }
-
-  const widgets = (data || []).map((w) => ({ ...w, submission_count: counts[w.id] || 0 }));
-
-  return NextResponse.json({ widgets }, { status: 200 });
 });
 
 /**
