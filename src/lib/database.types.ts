@@ -365,6 +365,7 @@ export type Database = {
       }
       campaign_job_recipients: {
         Row: {
+          dispatch_started_at: string | null
           attempts: number
           claimed_at: string | null
           error: string | null
@@ -375,6 +376,7 @@ export type Database = {
           workspace_id: string
         }
         Insert: {
+          dispatch_started_at?: string | null
           attempts?: number
           claimed_at?: string | null
           error?: string | null
@@ -385,6 +387,7 @@ export type Database = {
           workspace_id: string
         }
         Update: {
+          dispatch_started_at?: string | null
           attempts?: number
           claimed_at?: string | null
           error?: string | null
@@ -406,6 +409,8 @@ export type Database = {
       }
       campaign_jobs: {
         Row: {
+          delivery_attempt_id: string | null
+          delivery_snapshot: Json | null
           batch: number
           campaign_id: string | null
           channel: string
@@ -419,6 +424,8 @@ export type Database = {
           workspace_id: string
         }
         Insert: {
+          delivery_attempt_id?: string | null
+          delivery_snapshot?: Json | null
           batch?: number
           campaign_id?: string | null
           channel?: string
@@ -432,6 +439,8 @@ export type Database = {
           workspace_id: string
         }
         Update: {
+          delivery_attempt_id?: string | null
+          delivery_snapshot?: Json | null
           batch?: number
           campaign_id?: string | null
           channel?: string
@@ -542,6 +551,7 @@ export type Database = {
       }
       campaigns: {
         Row: {
+          delivery_attempt_id: string | null
           audience: string
           channel: string
           created_at: string
@@ -569,6 +579,7 @@ export type Database = {
           workspace_id: string
         }
         Insert: {
+          delivery_attempt_id?: string | null
           audience?: string
           channel?: string
           created_at?: string
@@ -596,6 +607,7 @@ export type Database = {
           workspace_id: string
         }
         Update: {
+          delivery_attempt_id?: string | null
           audience?: string
           channel?: string
           created_at?: string
