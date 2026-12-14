@@ -94,18 +94,18 @@ describe('calculateComplaintScore', () => {
     expect(calculateComplaintScore(0)).toBe(100);
   });
 
-  it('returns 98 for 0.1% complaint rate', () => {
-    // 100 - 0.001 * 2000 = 98
-    expect(calculateComplaintScore(0.001)).toBe(98);
+  it('returns 80 for 0.1% complaint rate', () => {
+    // 100 - 0.001 * 20000 = 80
+    expect(calculateComplaintScore(0.001)).toBe(80);
   });
 
-  it('returns 90 for 0.5% complaint rate', () => {
-    // 100 - 0.005 * 2000 = 90
-    expect(calculateComplaintScore(0.005)).toBe(90);
+  it('returns 0 for 0.5% complaint rate', () => {
+    // 100 - 0.005 * 20000 = 0
+    expect(calculateComplaintScore(0.005)).toBe(0);
   });
 
-  it('returns 0 at 5% complaint rate (scale boundary)', () => {
-    // 100 - 0.05 * 2000 = 0
+  it('returns 0 above 0.5% complaint rate', () => {
+    // 100 - 0.05 * 20000 is clamped to 0
     expect(calculateComplaintScore(0.05)).toBe(0);
   });
 
@@ -204,4 +204,11 @@ describe('generateRecommendations', () => {
     // Should still return DNS status (all pass) + general "looks great"
     expect(recs.length).toBeGreaterThan(0);
   });
+});
+
+it('does not claim healthy deliverability when DNS verification is unknown', () => {
+  const report = makeReport({ spf: { ...makeReport().spf, status: 'unknown' } });
+  const recs = generateRecommendations(report, 0, 0);
+  expect(recs.some(r => r.title === 'DNS verification incomplete')).toBe(true);
+  expect(recs.some(r => r.title.includes('great'))).toBe(false);
 });
