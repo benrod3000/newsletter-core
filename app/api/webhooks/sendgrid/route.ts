@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
 import { logWarn } from "@/lib/logger";
 import crypto from "crypto";
+import { verifySendGridSignature } from "@/lib/email/sendgrid-signature";
 import { sendGridEventId } from "@/lib/email/provider-event-id";
 
 interface SendGridEvent {
@@ -47,25 +48,28 @@ async function resolveSubscriber(
 }
 
 export async function POST(req: NextRequest) {
-  // Auth via header (preferred) or query param (legacy).
-  // Configure SendGrid webhook to send header: x-webhook-secret: YOUR_SECRET
+  const publicKey = process.env.SENDGRID_WEBHOOK_PUBLIC_KEY;
   const expectedSecret = process.env.SENDGRID_WEBHOOK_SECRET;
-  if (!expectedSecret) {
+  if (!publicKey && !expectedSecret) {
     return NextResponse.json({ error: "Webhook not configured." }, { status: 500 });
   }
-
-  const headerSecret = req.headers.get("x-webhook-secret");
-  const { searchParams } = new URL(req.url);
-  const querySecret = searchParams.get("secret");
-  const providedSecret = headerSecret || querySecret;
-
-  const provided = Buffer.from(providedSecret ?? "");
-  const expected = Buffer.from(expectedSecret);
-  if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) {
+  // Signed mode is fail-closed: no shared-secret fallback once configured.
+  if (!publicKey) {
+    const provided = Buffer.from(req.headers.get("x-webhook-secret") || new URL(req.url).searchParams.get("secret") || "");
+    const expected = Buffer.from(expectedSecret ?? "");
+    if (provided.length !== expected.length || !crypto.timingSafeEqual(provided, expected)) {
+      return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
+    }
+  }
+  const raw = await req.arrayBuffer().then(bytes => Buffer.from(bytes)).catch(() => null);
+  if (!raw) return NextResponse.json({ error: "Invalid payload." }, { status: 400 });
+  if (publicKey && !verifySendGridSignature(publicKey, raw,
+      req.headers.get("x-twilio-email-event-webhook-timestamp"),
+      req.headers.get("x-twilio-email-event-webhook-signature"))) {
     return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
   }
-
-  const body = await req.json().catch(() => null);
+  let body: unknown;
+  try { body = JSON.parse(raw.toString("utf8")); } catch { body = null; }
   if (!Array.isArray(body)) {
     return NextResponse.json({ error: "Invalid payload." }, { status: 400 });
   }
