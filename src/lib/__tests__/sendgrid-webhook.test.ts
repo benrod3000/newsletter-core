@@ -15,13 +15,15 @@ function setup(subscriber: unknown = {id:"s1",workspace_id:"w1"}, writeError = f
   const write = {eq:vi.fn().mockReturnThis(),then(resolve: (v: unknown)=>unknown) { return Promise.resolve(resolve({error:writeError?{message:"failed"}:null})); }};
   const update = vi.fn().mockReturnValue(write);
   const upsert = vi.fn().mockResolvedValue({error:null});
-  db.mockReturnValue({from:vi.fn((table:string)=>table==="campaigns"?campaign:table==="campaign_events"?{upsert}:{...read,update})});
-  return {read,write,update,upsert};
+  const rpc = vi.fn().mockResolvedValue({data:"applied",error:null});
+  db.mockReturnValue({rpc,from:vi.fn((table:string)=>table==="campaigns"?campaign:table==="campaign_events"?{upsert}:{...read,update})});
+  return {read,write,update,upsert,rpc};
 }
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("SENDGRID_WEBHOOK_SECRET","test-secret");
   vi.stubEnv("SENDGRID_WEBHOOK_PUBLIC_KEY","");
+  vi.stubEnv("SENDGRID_ATOMIC_EVENTS","false");
 });
 describe("SendGrid webhook route", () => {
   it("rejects invalid authentication before querying the database", async () => {
@@ -55,5 +57,31 @@ describe("SendGrid webhook route", () => {
     expect((await POST(request([{...event,campaign_id:undefined,subscriber_id:undefined}]))).status).toBe(200);
     expect(update).not.toHaveBeenCalled();
     expect(upsert).not.toHaveBeenCalled();
+  });
+});
+
+describe("atomic provider event processing", () => {
+  it("uses one RPC and never performs the legacy writes", async () => {
+    const {rpc,update,upsert}=setup();
+    vi.stubEnv("SENDGRID_ATOMIC_EVENTS","true");
+    expect((await POST(request([event]))).status).toBe(200);
+    expect(rpc).toHaveBeenCalledWith("process_provider_suppression",expect.objectContaining({p_workspace_id:"w1",p_subscriber_id:"s1",p_campaign_id:"c1",p_event_type:"bounce"}));
+    expect(update).not.toHaveBeenCalled();
+    expect(upsert).not.toHaveBeenCalled();
+  });
+  it("does not fall back when the RPC fails", async () => {
+    const {rpc,update,upsert}=setup();
+    rpc.mockResolvedValue({data:null,error:{message:"database unavailable"}});
+    vi.stubEnv("SENDGRID_ATOMIC_EVENTS","true");
+    expect((await POST(request([event]))).status).toBe(503);
+    expect(update).not.toHaveBeenCalled();
+    expect(upsert).not.toHaveBeenCalled();
+  });
+  it("acknowledges a duplicate without claiming it was applied", async () => {
+    const {rpc}=setup();
+    rpc.mockResolvedValue({data:"duplicate",error:null});
+    vi.stubEnv("SENDGRID_ATOMIC_EVENTS","true");
+    const result=await POST(request([event]));
+    expect(await result.json()).toMatchObject({processed:0,skipped:1});
   });
 });
