@@ -1,0 +1,51 @@
+name: Provider event database regression
+on:
+  push:
+    branches: [fix/atomic-provider-events]
+  pull_request:
+    paths:
+      - 'scripts/sql/**'
+      - '.github/workflows/provider-event-db.yml'
+      - 'app/api/webhooks/sendgrid/**'
+permissions:
+  contents: read
+jobs:
+  postgres:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: test-only
+          POSTGRES_DB: webhook_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      PGHOST: localhost
+      PGPORT: 5432
+      PGUSER: postgres
+      PGPASSWORD: test-only
+      PGDATABASE: webhook_test
+    steps:
+      - uses: actions/checkout@v4
+      - name: Execute transaction tests
+        run: psql -v ON_ERROR_STOP=1 -f scripts/sql/test-atomic-provider-event.sql
+      - name: Concurrent identical provider events
+        shell: bash
+        run: |
+          set -euo pipefail
+          query="SET ROLE service_role; SELECT public.test_event('00000000-0000-0000-0000-000000000016','bounce',now());"
+          psql -qAt -v ON_ERROR_STOP=1 -c "$query" > /tmp/event-a &
+          a=$!
+          psql -qAt -v ON_ERROR_STOP=1 -c "$query" > /tmp/event-b &
+          b=$!
+          wait "$a"
+          wait "$b"
+          printf 'applied\nduplicate\n' > /tmp/expected
+          cat /tmp/event-a /tmp/event-b | sort | diff - /tmp/expected
+          test "$(psql -qAt -c "SELECT count(*) FROM public.campaign_events WHERE id='00000000-0000-0000-0000-000000000016'")" = 1
