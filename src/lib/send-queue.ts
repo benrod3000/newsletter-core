@@ -75,6 +75,7 @@ export const DEFAULT_TIME_BUDGET_MS = 100_000;
 export interface EnqueueParams {
   workspaceId: string;
   campaignId: string | null;
+  attemptId?: string;
   audience: string;
   /**
    * Defaults to email so every existing caller keeps its behaviour.
@@ -189,6 +190,7 @@ export async function enqueueCampaignJob(
     .insert([
       {
         campaign_id: params.campaignId,
+        delivery_attempt_id: params.attemptId ?? null,
         // Recorded on the job, not read from the campaign at drain time. A
         // campaign edited while its job is draining must not change how the
         // already-queued recipients are sent.
