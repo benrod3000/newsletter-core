@@ -1,3 +1,4 @@
+import { belongsToAttempt } from "@/lib/campaign-lifecycle";
 import { campaignOutcome } from "@/lib/campaign-lifecycle";
 import { NextRequest } from "next/server";
 import { requireCronSecret } from "@/lib/cron-auth";
@@ -42,7 +43,7 @@ export async function GET(req: NextRequest) {
 
     const { data: jobs, error: jobsError } = await supabase
       .from("campaign_jobs")
-      .select("id, campaign_id, total, sent_so_far, channel")
+      .select("id, campaign_id, workspace_id, started_at, total, sent_so_far, channel")
       .eq("status", "sending")
       .lt("started_at", staleTime)
       .order("started_at", { ascending: true })
@@ -76,14 +77,22 @@ export async function GET(req: NextRequest) {
 
       const { data: campaign } = await supabase
         .from("campaigns")
-        .select("id, workspace_id, subject, editor_html, editor_css, plain_text, sms_body")
+        .select("id, workspace_id, status, updated_at, last_sent_at, subject, editor_html, editor_css, plain_text, sms_body")
         .eq("id", job.campaign_id)
+        .eq("workspace_id", job.workspace_id)
         .maybeSingle();
 
       if (!campaign) {
         await closeJob(supabase, job.id, "failed");
         continue;
       }
+
+      if (campaign.status !== "sending") continue;
+      const { data: latest, error: latestError } = await supabase.from("campaign_jobs")
+        .select("id").eq("campaign_id", campaign.id).eq("workspace_id", campaign.workspace_id)
+        .order("started_at", { ascending: false }).limit(1).maybeSingle();
+      if (latestError || latest?.id !== job.id) continue;
+      if (!belongsToAttempt(job.started_at, campaign.last_sent_at)) continue;
 
       const { data: client, error: clientError } = await supabase
         .from("clients")
@@ -169,7 +178,7 @@ export async function GET(req: NextRequest) {
 
       const { error: syncError } = await supabase.from("campaigns")
         .update({ ...campaignOutcome(result), updated_by: "cron" })
-        .eq("id", campaign.id).eq("workspace_id", campaign.workspace_id).eq("status", "sending");
+        .eq("id", campaign.id).eq("workspace_id", campaign.workspace_id).eq("status", "sending").eq("updated_at", campaign.updated_at);
       if (syncError) logError(syncError, { scope: "recover.syncCampaign", jobId: job.id });
       results.push({ jobId: job.id, sent: result.sentCount, remaining: result.remaining });
     }
@@ -199,18 +208,19 @@ async function closeJob(
 /** Reconcile stale claims without automatically re-sending an ambiguous job. */
 async function reconcileStaleCampaigns(supabase: ReturnType<typeof getSupabaseClient>, staleTime: string) {
   const { data: campaigns, error } = await supabase.from("campaigns")
-    .select("id, workspace_id, updated_at").eq("status", "sending")
+    .select("id, workspace_id, updated_at, last_sent_at").eq("status", "sending")
     .lt("updated_at", staleTime).order("updated_at").limit(MAX_JOBS_PER_RUN);
   if (error) { logError(error, { scope: "recover.staleCampaigns" }); return; }
   for (const campaign of campaigns ?? []) {
     const { data: job, error: jobError } = await supabase.from("campaign_jobs")
-      .select("id, status, sent_so_far").eq("campaign_id", campaign.id)
+      .select("id, status, sent_so_far, started_at").eq("campaign_id", campaign.id)
       .eq("workspace_id", campaign.workspace_id).order("started_at", { ascending: false })
       .limit(1).maybeSingle();
     if (jobError) { logError(jobError, { scope: "recover.staleJob" }); continue; }
-    if (job?.status === "sending") continue;
-    const outcome = job
-      ? campaignOutcome({ sentCount: job.sent_so_far ?? 0, failedCount: job.status === "failed" ? 1 : 0, remaining: 0 })
+    const currentJob = job && belongsToAttempt(job.started_at, campaign.last_sent_at) ? job : null;
+    if (currentJob?.status === "sending") continue;
+    const outcome = currentJob
+      ? campaignOutcome({ sentCount: currentJob.sent_so_far ?? 0, failedCount: currentJob.status === "failed" ? 1 : 0, remaining: 0 })
       : { status: "draft", sent_count: 0, last_error: "Interrupted before job creation; review before retrying" };
     const { error: updateError } = await supabase.from("campaigns").update({ ...outcome, scheduled_for: null, updated_by: "cron" })
       .eq("id", campaign.id).eq("workspace_id", campaign.workspace_id)
