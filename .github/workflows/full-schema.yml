@@ -17,19 +17,8 @@ jobs:
         run: |
           if [ ! -f supabase/config.toml ]; then supabase init; fi
           supabase start
-      - name: Generate and apply candidate provider migration locally
-        run: |
-          supabase migration new atomic_provider_suppression
-          migration="$(find supabase/migrations -name '*_atomic_provider_suppression.sql' | head -n 1)"
-          test -n "$migration"
-          cp scripts/sql/atomic-provider-event.sql "$migration"
-          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < "$migration"
-          mkdir -p /tmp/provider-migration
-          cp "$migration" /tmp/provider-migration/
-      - uses: actions/upload-artifact@v4
-        with:
-          name: candidate-provider-migration
-          path: /tmp/provider-migration/
+      - name: Verify provider migration matches tested SQL
+        run: cmp scripts/sql/atomic-provider-event.sql supabase/migrations/20261214191841_atomic_provider_suppression.sql
       - name: Audit local database security invariants
         run: |
           docker exec "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "SELECT * FROM public.security_invariants();" -c "DO \$\$ BEGIN IF EXISTS (SELECT 1 FROM public.security_invariants()) THEN RAISE EXCEPTION 'Security invariants failed'; END IF; END \$\$;"
