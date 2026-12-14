@@ -230,7 +230,7 @@ export const DELETE = withWorkspace(
 
     // Report rows actually deleted. Returning ids.length counted ids belonging
     // to other workspaces, which the workspace filter silently drops.
-    return NextResponse.json({ ok: true, deleted: data?.length ?? 0 });
+    return NextResponse.json({ ok: true, deleted: data?.length ?? 0, deletedIds: data?.map((r) => r.id) ?? [] });
   },
   { minRole: "editor" }
 );
