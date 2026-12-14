@@ -1,3 +1,4 @@
+import { campaignOutcome } from "@/lib/campaign-lifecycle";
 import { NextResponse } from "next/server";
 import { isUuid } from "@/lib/route-params";
 import { withWorkspace } from "@/lib/with-workspace";
@@ -117,18 +118,14 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
       // cron finishes it. Reporting that as "sent" would call a partial send
       // complete, which is the same mistake the scheduled path was careful to
       // avoid.
-      const finished = result.remaining === 0;
+      const outcome = campaignOutcome(result);
 
       await supabase
         .from("campaigns")
         .update({
-          status: finished ? "sent" : "sending",
-          sent_count: result.sentCount,
+          ...outcome,
           last_sent_at: startedAt,
           scheduled_for: null,
-          last_error: finished
-            ? null
-            : `Partial send: ${result.remaining} recipient(s) pending recovery`,
           updated_by: ctx.email,
         })
         .eq("id", id)
@@ -152,7 +149,7 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
           sentCount: result.sentCount,
           failedCount: result.failedCount,
           remaining: result.remaining,
-          status: finished ? "sent" : "sending",
+          status: outcome.status,
         },
         { status: 200, headers: CORS }
       );
