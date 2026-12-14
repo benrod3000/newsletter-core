@@ -1,3 +1,4 @@
+import { fetchAllRows } from "@/lib/paginate";
 import { NextResponse } from "next/server";
 import { withWorkspace } from "@/lib/with-workspace";
 import { isUuid } from "@/lib/route-params";
@@ -34,59 +35,47 @@ export const GET = withWorkspace<{ workspaceId: string; subscriberId: string }>(
       return NextResponse.json({ error: "Subscriber not found" }, { status: 404 });
     }
 
-    // These four are keyed only by subscriber_id. That used to make the ownership
-    // check above load-bearing: get the ordering wrong and they would happily
-    // return another workspace's rows. Since migration 048 each of these tables
-    // carries workspace_id and is covered by a policy, so the scoped client
-    // cannot reach across tenants regardless of what the filter says.
-    const [eventsRes, tagsRes, notesRes, membershipsRes] = await Promise.all([
-      db.from("campaign_events")
-        .select("*")
-        .eq("subscriber_id", subscriberId)
-        .order("occurred_at", { ascending: true })
-        .limit(500),
-      db.from("subscriber_tags").select("tag, created_at").eq("subscriber_id", subscriberId).limit(100),
-      db.from("subscriber_notes").select("*").eq("subscriber_id", subscriberId).limit(100),
-      db.from("subscriber_list_memberships").select("list_id").eq("subscriber_id", subscriberId).limit(50),
-    ]);
-
-    // subscriber_notes exists as of migration 059. Before that it did not,
-    // supabase-js reported the missing relation as { error }, and `?? []`
-    // swallowed it - so this export silently omitted notes rather than failing.
-    // A subject-access response that quietly drops a category of personal data
-    // is the worst place for that, which is why every read is checked below
-    // rather than trusted.
-    for (const [name, res] of Object.entries({
-      campaign_events: eventsRes,
-      subscriber_tags: tagsRes,
-      subscriber_notes: notesRes,
-      subscriber_list_memberships: membershipsRes,
-    })) {
-      if (res.error) {
-        logError(res.error, {
-          route: "clients.gdpr.export",
-          workspaceId: ctx.workspaceId,
-          subscriberId,
-          table: name,
-        });
-        return NextResponse.json({ error: "Export failed; no partial export returned" }, { status: 500 });
+    // Walk each category using its unique primary key. Never silently truncate.
+    try {
+      const [events, tags, notes, memberships] = await Promise.all([
+        fetchAllRows((after, size) => {
+          let q = db.from("campaign_events").select("*").eq("workspace_id", ctx.workspaceId).eq("subscriber_id", subscriberId).order("id").limit(size);
+          if (after !== null) q = q.gt("id", String(after));
+          return q;
+        }, { hardCap: 10000 }),
+        fetchAllRows((after, size) => {
+          let q = db.from("subscriber_tags").select("id, tag, created_at").eq("workspace_id", ctx.workspaceId).eq("subscriber_id", subscriberId).order("id").limit(size);
+          if (after !== null) q = q.gt("id", Number(after));
+          return q;
+        }, { hardCap: 10000 }),
+        fetchAllRows((after, size) => {
+          let q = db.from("subscriber_notes").select("*").eq("workspace_id", ctx.workspaceId).eq("subscriber_id", subscriberId).order("id").limit(size);
+          if (after !== null) q = q.gt("id", String(after));
+          return q;
+        }, { hardCap: 10000 }),
+        fetchAllRows((after, size) => {
+          let q = db.from("subscriber_list_memberships").select("id, list_id").eq("workspace_id", ctx.workspaceId).eq("subscriber_id", subscriberId).order("id").limit(size);
+          if (after !== null) q = q.gt("id", Number(after));
+          return q;
+        }, { hardCap: 10000 }),
+      ]);
+      const result = {
+        exported_at: new Date().toISOString(),
+        subscriber,
+        campaigns: events.sort((a, b) => a.occurred_at.localeCompare(b.occurred_at)),
+        tags: tags.map(({ tag, created_at }) => ({ tag, created_at })),
+        notes,
+        list_memberships: memberships.map(({ list_id }) => ({ list_id })),
+        potentially_truncated: [],
+      };
+      const json = JSON.stringify(result);
+      if (new TextEncoder().encode(json).length > 3500000) {
+        return NextResponse.json({ error: "Export exceeds synchronous download limit; contact support for a complete export" }, { status: 413 });
       }
+      return new NextResponse(json, { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+    } catch (error) {
+      logError(error, { route: "clients.gdpr.export", workspaceId: ctx.workspaceId, subscriberId });
+      return NextResponse.json({ error: "Export failed; no partial export returned" }, { status: 500 });
     }
-
-    return NextResponse.json({
-      exported_at: new Date().toISOString(),
-      // Explicitly flag potentially truncated categories until full pagination is implemented.
-      potentially_truncated: [
-        ...(eventsRes.data?.length === 500 ? ["campaigns"] : []),
-        ...(tagsRes.data?.length === 100 ? ["tags"] : []),
-        ...(notesRes.data?.length === 100 ? ["notes"] : []),
-        ...(membershipsRes.data?.length === 50 ? ["list_memberships"] : []),
-      ],
-      subscriber,
-      campaigns: eventsRes.data ?? [],
-      tags: tagsRes.data ?? [],
-      notes: notesRes.data ?? [],
-      list_memberships: membershipsRes.data ?? [],
-    });
   }
 );
