@@ -1,13 +1,14 @@
+import { deliveryConfigFingerprint } from "../delivery-config-fingerprint";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
 
 const state = vi.hoisted(() => ({
-  latest: "new-job", updated: "2026-01-01T00:00:00Z",
+  provider: "sandbox", latest: "new-job", updated: "2026-01-01T00:00:00Z",
   writes: 0, drain: vi.fn(), filters: [] as string[],
 }));
 vi.mock("@/lib/cron-auth", () => ({ requireCronSecret: () => null }));
 vi.mock("@/lib/send-queue", () => ({ drainCampaignJob: state.drain }));
-vi.mock("@/lib/email/dispatcher", () => ({ buildDispatcherConfig: () => ({ provider: "sandbox" }) }));
+vi.mock("@/lib/email/dispatcher", () => ({ buildDispatcherConfig: () => ({ provider: state.provider, credentials: {} }) }));
 vi.mock("@/lib/geo-utils", () => ({ getApiBaseUrl: () => "https://example.invalid" }));
 vi.mock("@/lib/supabase", () => ({
   getSupabaseClient: () => ({
@@ -32,7 +33,7 @@ vi.mock("@/lib/supabase", () => ({
             resolve({ data: null, error: null });
           } else {
             resolve({ error: null, data: table === "campaign_jobs" && selection.includes("channel")
-              ? [{ id: "old-job", campaign_id: "campaign", workspace_id: "workspace", started_at: "2026-01-01T00:00:00Z", channel: "email", delivery_attempt_id: "attempt", delivery_snapshot: { subject: "Original", message: "Original body", messageHtml: "", messageCss: "", baseUrl: "https://example.invalid", fromEmail: "sender@example.invalid", fromName: "Test", provider: "sandbox", sandbox: true } }] : [] });
+              ? [{ id: "old-job", campaign_id: "campaign", workspace_id: "workspace", started_at: "2026-01-01T00:00:00Z", channel: "email", delivery_attempt_id: "attempt", delivery_snapshot: { subject: "Original", message: "Original body", messageHtml: "", messageCss: "", baseUrl: "https://example.invalid", fromEmail: "sender@example.invalid", fromName: "Test", provider: "sandbox", sandbox: true, configFingerprint: deliveryConfigFingerprint({ provider: "sandbox", sandbox: true, credentials: {} }) } }] : [] });
           }
         },
       };
@@ -44,6 +45,7 @@ vi.mock("@/lib/supabase", () => ({
 const { GET } = await import("../../../app/api/admin/campaigns/recover/route");
 const request = {} as NextRequest;
 beforeEach(() => {
+  state.provider = "sandbox";
   state.latest = "new-job";
   state.updated = "2026-01-01T00:00:00Z";
   state.writes = 0;
@@ -53,6 +55,12 @@ beforeEach(() => {
 
 describe("campaign recovery route", () => {
   it("never drains a superseded job", async () => {
+    expect((await GET(request)).status).toBe(200);
+    expect(state.drain).not.toHaveBeenCalled();
+  });
+  it("holds recovery after provider changes", async () => {
+    state.latest = "old-job";
+    state.provider = "resend";
     expect((await GET(request)).status).toBe(200);
     expect(state.drain).not.toHaveBeenCalled();
   });
