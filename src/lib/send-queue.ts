@@ -295,9 +295,11 @@ async function sendWithRetry(
 async function sendSmsWithRetry(
   sendParams: Parameters<typeof dispatchSms>[0],
   config: SmsDispatchConfig,
-  supabase: ReturnType<typeof getSupabaseClient>
+  supabase: ReturnType<typeof getSupabaseClient>,
+  canSend: () => Promise<boolean>
 ): Promise<{ success: boolean; error?: string }> {
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (!(await canSend())) return { success: false, error: "SMS consent unavailable or revoked" };
     const result = await dispatchSms(sendParams, config);
     if (result.success) return { success: true };
 
@@ -321,10 +323,8 @@ async function sendSmsWithRetry(
     if (result.error && !result.error.retryable) {
       return { success: false, error: result.error.message };
     }
-    if (attempt === MAX_RETRIES) {
-      return { success: false, error: result.error?.message ?? "send failed" };
-    }
-    await sleep(RETRY_DELAYS[attempt] ?? 0);
+    // No native SMS idempotency: never retry an ambiguous provider outcome.
+    return { success: false, error: result.error?.message ?? "SMS dispatch requires reconciliation" };
   }
   return { success: false, error: "send failed" };
 }
@@ -488,7 +488,7 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
       if (channel === "sms") {
         const { data, error } = await supabase.from("subscribers")
           .select("suppressed, sms_consent, phone_number").eq("id", sub.subscriber_id)
-          .eq("client_id", workspaceId).maybeSingle();
+          .eq("workspace_id", workspaceId).maybeSingle();
         if (error || !data || data.suppressed !== false || data.sms_consent !== true || data.phone_number !== sub.phone_number)
           return { id: sub.subscriber_id, success: false, error: "SMS consent unavailable or revoked" };
         // Built by the one SMS builder, for the same reason the email path uses
@@ -513,7 +513,11 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
             workspaceId,
           },
           params.smsConfig!,
-          supabase
+          supabase,
+          async () => {
+            const { data, error } = await supabase.from("subscribers").select("suppressed, sms_consent, phone_number").eq("id", sub.subscriber_id).eq("workspace_id", workspaceId).maybeSingle();
+            return !error && data?.suppressed === false && data.sms_consent === true && data.phone_number === sub.phone_number;
+          }
         );
 
         return { id: sub.subscriber_id, ...result };
@@ -543,7 +547,7 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
         async () => {
           const { data, error } = await supabase.from("subscribers")
             .select("suppressed, consent_email_marketing, email")
-            .eq("id", sub.subscriber_id).eq("client_id", workspaceId).maybeSingle();
+            .eq("id", sub.subscriber_id).eq("workspace_id", workspaceId).maybeSingle();
           return !error && data?.suppressed === false && data.consent_email_marketing === true && data.email === sub.email;
         }
       );
