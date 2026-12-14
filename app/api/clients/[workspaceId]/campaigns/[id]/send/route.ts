@@ -79,9 +79,10 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
     // Claim the campaign before any mail moves. Two concurrent requests race
     // here, and the loser's update matches no row because the status is no
     // longer draft/scheduled - so exactly one send proceeds.
+    const claimStarted = new Date().toISOString();
     const { data: claimed, error: claimError } = await supabase
       .from("campaigns")
-      .update({ status: "sending", updated_by: ctx.email })
+      .update({ status: "sending", last_sent_at: claimStarted, updated_by: ctx.email })
       .eq("id", id)
       .eq("workspace_id", ctx.workspaceId)
       .in("status", ["draft", "scheduled"])
@@ -99,7 +100,6 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
       );
     }
 
-    const startedAt = new Date().toISOString();
 
     try {
       const result = await sendCampaignBlast({
@@ -124,12 +124,12 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
         .from("campaigns")
         .update({
           ...outcome,
-          last_sent_at: startedAt,
+          last_sent_at: claimStarted,
           scheduled_for: null,
           updated_by: ctx.email,
         })
         .eq("id", id)
-        .eq("workspace_id", ctx.workspaceId);
+        .eq("workspace_id", ctx.workspaceId).eq("status", "sending").eq("last_sent_at", claimStarted);
 
       await audit(req, ctx, AUDIT_ACTIONS.CAMPAIGN_SENT, {
         campaign_id: id,
@@ -165,7 +165,7 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
         .from("campaigns")
         .update({ status: "draft", last_error: message, updated_by: ctx.email })
         .eq("id", id)
-        .eq("workspace_id", ctx.workspaceId);
+        .eq("workspace_id", ctx.workspaceId).eq("status", "sending").eq("last_sent_at", claimStarted);
 
       return NextResponse.json({ error: message }, { status: 500, headers: CORS });
     }
