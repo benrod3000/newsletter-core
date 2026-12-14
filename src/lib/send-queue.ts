@@ -75,6 +75,7 @@ export const DEFAULT_TIME_BUDGET_MS = 100_000;
 export interface EnqueueParams {
   workspaceId: string;
   campaignId: string | null;
+  attemptId?: string;
   audience: string;
   /**
    * Defaults to email so every existing caller keeps its behaviour.
@@ -189,6 +190,7 @@ export async function enqueueCampaignJob(
     .insert([
       {
         campaign_id: params.campaignId,
+        delivery_attempt_id: params.attemptId ?? null,
         // Recorded on the job, not read from the campaign at drain time. A
         // campaign edited while its job is draining must not change how the
         // already-queued recipients are sent.
@@ -260,17 +262,19 @@ export async function enqueueCampaignJob(
 /** Send one email, retrying only errors the transport says are retryable. */
 async function sendWithRetry(
   sendParams: Parameters<typeof dispatchEmail>[0],
-  config: DispatchConfig
-): Promise<{ success: boolean; error?: string }> {
+  config: DispatchConfig,
+  canSend: () => Promise<boolean>
+): Promise<{ success: boolean; error?: string; held?: boolean }> {
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (!(await canSend())) return { success: false, error: "Consent unavailable or revoked" };
     const result = await dispatchEmail(sendParams, config);
     if (result.success) return { success: true };
 
     if (result.error && !result.error.retryable) {
       return { success: false, error: result.error.message };
     }
-    if (attempt === MAX_RETRIES) {
-      return { success: false, error: result.error?.message ?? "send failed" };
+    if (config.provider !== "resend" || attempt === MAX_RETRIES) {
+      return { success: false, held: true, error: "Provider outcome requires reconciliation" };
     }
     await sleep(RETRY_DELAYS[attempt] ?? 0);
   }
@@ -291,9 +295,11 @@ async function sendWithRetry(
 async function sendSmsWithRetry(
   sendParams: Parameters<typeof dispatchSms>[0],
   config: SmsDispatchConfig,
-  supabase: ReturnType<typeof getSupabaseClient>
-): Promise<{ success: boolean; error?: string }> {
+  supabase: ReturnType<typeof getSupabaseClient>,
+  canSend: () => Promise<boolean>
+): Promise<{ success: boolean; error?: string; held?: boolean }> {
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (!(await canSend())) return { success: false, error: "SMS consent unavailable or revoked" };
     const result = await dispatchSms(sendParams, config);
     if (result.success) return { success: true };
 
@@ -317,10 +323,8 @@ async function sendSmsWithRetry(
     if (result.error && !result.error.retryable) {
       return { success: false, error: result.error.message };
     }
-    if (attempt === MAX_RETRIES) {
-      return { success: false, error: result.error?.message ?? "send failed" };
-    }
-    await sleep(RETRY_DELAYS[attempt] ?? 0);
+    // No native SMS idempotency: never retry an ambiguous provider outcome.
+    return { success: false, held: true, error: "SMS dispatch requires reconciliation" };
   }
   return { success: false, error: "send failed" };
 }
@@ -475,7 +479,18 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
         phone_number: sub.phone_number,
       };
 
+      const { data: fence, error: fenceError } = await supabase.from("campaign_job_recipients")
+        .update({ dispatch_started_at: new Date().toISOString() })
+        .eq("job_id", jobId).eq("subscriber_id", sub.subscriber_id)
+        .eq("workspace_id", workspaceId).eq("status", "pending")
+        .is("dispatch_started_at", null).select("subscriber_id").maybeSingle();
+      if (fenceError || !fence) return { id: sub.subscriber_id, success: false, held: true, error: "Dispatch requires reconciliation" };
       if (channel === "sms") {
+        const { data, error } = await supabase.from("subscribers")
+          .select("suppressed, sms_consent, phone_number").eq("id", sub.subscriber_id)
+          .eq("workspace_id", workspaceId).maybeSingle();
+        if (error || !data || data.suppressed !== false || data.sms_consent !== true || data.phone_number !== sub.phone_number)
+          return { id: sub.subscriber_id, success: false, error: "SMS consent unavailable or revoked" };
         // Built by the one SMS builder, for the same reason the email path uses
         // buildRecipientEmail: nothing that texts a subscriber may skip the
         // opt-out notice or the merge tags. SMS has no List-Unsubscribe header,
@@ -498,7 +513,11 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
             workspaceId,
           },
           params.smsConfig!,
-          supabase
+          supabase,
+          async () => {
+            const { data, error } = await supabase.from("subscribers").select("suppressed, sms_consent, phone_number").eq("id", sub.subscriber_id).eq("workspace_id", workspaceId).maybeSingle();
+            return !error && data?.suppressed === false && data.sms_consent === true && data.phone_number === sub.phone_number;
+          }
         );
 
         return { id: sub.subscriber_id, ...result };
@@ -519,17 +538,28 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
       const result = await sendWithRetry(
         {
           ...email,
+          idempotencyKey: `campaign/${jobId}/${sub.subscriber_id}`,
           campaignId: campaignId ?? undefined,
           subscriberId: sub.subscriber_id,
           workspaceId,
         },
-        dispatchConfig
+        dispatchConfig,
+        async () => {
+          const { data, error } = await supabase.from("subscribers")
+            .select("suppressed, consent_email_marketing, email")
+            .eq("id", sub.subscriber_id).eq("workspace_id", workspaceId).maybeSingle();
+          return !error && data?.suppressed === false && data.consent_email_marketing === true && data.email === sub.email;
+        }
       );
 
       return { id: sub.subscriber_id, ...result };
     });
 
     for (const outcome of outcomes) {
+      if ("held" in outcome && outcome.held) {
+        logWarn("Delivery requires reconciliation; automatic resend blocked", { jobId, subscriberId: outcome.id });
+        continue;
+      }
       if (outcome.success) {
         sentIds.push(outcome.id);
         sentCount++;
@@ -551,9 +581,11 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
       // The rows stay claimed and become eligible again once claimed_at goes
       // stale, so nothing is lost - but it will be retried, so say so.
       logError(completeError, { scope: "send-queue.complete", jobId, batch: batch.length });
+      interrupted = true;
+      break;
     }
 
-    await supabase.from("campaign_jobs").update({ sent_so_far: sentCount }).eq("id", jobId);
+    // Persist cumulative progress only from durable recipient records below.
   }
 
   /*
@@ -619,7 +651,7 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
     .from("campaign_jobs")
     .update({
       status: finished ? (totalSent === 0 && totalFailed > 0 ? "failed" : "complete") : "sending",
-      sent_so_far: totalSent,
+      ...(progress ? { sent_so_far: totalSent } : {}),
       completed_at: finished ? new Date().toISOString() : null,
     })
     .eq("id", jobId);
@@ -630,7 +662,7 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
     });
   }
 
-  bus.emit({
+  if (finished) bus.emit({
     type: finished && totalSent === 0 && totalFailed > 0 ? "campaign:failed" : "campaign:completed",
     timestamp: Date.now(),
     campaignId: campaignId ?? "",
@@ -643,5 +675,5 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
     },
   });
 
-  return { sentCount, failedCount, deferredCount: deferredIds.length, remaining, interrupted };
+  return { sentCount: totalSent, failedCount: totalFailed, deferredCount: deferredIds.length, remaining, interrupted };
 }

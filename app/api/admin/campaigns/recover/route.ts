@@ -1,3 +1,6 @@
+import { deliveryConfigFingerprint } from "@/lib/delivery-config-fingerprint";
+import type { DrainParams } from "@/lib/send-queue";
+import { campaignOutcome } from "@/lib/campaign-lifecycle";
 import { NextRequest } from "next/server";
 import { requireCronSecret } from "@/lib/cron-auth";
 import { apiSuccess, apiInternalError } from "@/lib/api-response";
@@ -5,8 +8,6 @@ import { getSupabaseClient } from "@/lib/supabase";
 import { drainCampaignJob } from "@/lib/send-queue";
 import { buildDispatcherConfig } from "@/lib/email/dispatcher";
 import { logError, logWarn } from "@/lib/logger";
-import { PLATFORM_FALLBACK_FROM_EMAIL } from "@/lib/platform-sender";
-import { getApiBaseUrl } from "@/lib/geo-utils";
 
 /**
  * GET /api/admin/campaigns/recover
@@ -41,7 +42,7 @@ export async function GET(req: NextRequest) {
 
     const { data: jobs, error: jobsError } = await supabase
       .from("campaign_jobs")
-      .select("id, campaign_id, total, sent_so_far, channel")
+      .select("id, campaign_id, workspace_id, started_at, total, sent_so_far, channel, delivery_attempt_id, delivery_snapshot")
       .eq("status", "sending")
       .lt("started_at", staleTime)
       .order("started_at", { ascending: true })
@@ -51,6 +52,7 @@ export async function GET(req: NextRequest) {
       logError(jobsError, { scope: "recover.listJobs" });
       return apiInternalError("Failed to query campaign jobs");
     }
+    await reconcileStaleCampaigns(supabase, staleTime);
     if (!jobs?.length) {
       return apiSuccess({ recovered: 0, message: "No unfinished jobs" });
     }
@@ -72,20 +74,30 @@ export async function GET(req: NextRequest) {
         continue;
       }
 
-      const { data: campaign } = await supabase
+      const { data: campaign, error: campaignError } = await supabase
         .from("campaigns")
-        .select("id, workspace_id, subject, editor_html, editor_css, plain_text, sms_body")
+        .select("id, workspace_id, status, updated_at, last_sent_at, delivery_attempt_id, subject, editor_html, editor_css, plain_text, sms_body")
         .eq("id", job.campaign_id)
+        .eq("workspace_id", job.workspace_id)
         .maybeSingle();
 
+      if (campaignError) { logError(campaignError, { scope: "recover.loadCampaign", jobId: job.id }); continue; }
       if (!campaign) {
         await closeJob(supabase, job.id, "failed");
         continue;
       }
 
+      if (campaign.status !== "sending") continue;
+      const { data: latest, error: latestError } = await supabase.from("campaign_jobs")
+        .select("id").eq("campaign_id", campaign.id).eq("workspace_id", campaign.workspace_id)
+        .order("started_at", { ascending: false }).limit(1).maybeSingle();
+      if (latestError || latest?.id !== job.id) continue;
+      if (!job.delivery_attempt_id || job.delivery_attempt_id !== campaign.delivery_attempt_id || !job.delivery_snapshot) continue;
+      const snapshot = job.delivery_snapshot as unknown as Pick<DrainParams, "subject" | "message" | "messageHtml" | "messageCss" | "baseUrl" | "fromEmail" | "fromName" | "branding" | "smsBody" | "smsFrom"> & { provider: string; sandbox: boolean; configFingerprint?: string; smsFingerprint?: string };
+
       const { data: client, error: clientError } = await supabase
         .from("clients")
-        .select("email_provider, fallback_provider, sandbox_mode, sendgrid_api_key, resend_api_key, sender_email, sender_name, twilio_account_sid, twilio_auth_token, twilio_phone_number")
+        .select("email_provider, fallback_provider, sandbox_mode, sendgrid_api_key, resend_api_key, ses_access_key, ses_secret_key, ses_region, sender_email, sender_name, twilio_account_sid, twilio_auth_token, twilio_phone_number")
         .eq("id", campaign.workspace_id)
         .maybeSingle();
 
@@ -100,7 +112,6 @@ export async function GET(req: NextRequest) {
           workspaceId: campaign.workspace_id,
           jobId: job.id,
         });
-        await closeJob(supabase, job.id, "failed");
         continue;
       }
 
@@ -124,20 +135,29 @@ export async function GET(req: NextRequest) {
        * permanently `failed`, and recovery is the one path where nobody is
        * watching.
        */
+      if (dispatchConfig.provider !== snapshot.provider || dispatchConfig.sandbox !== snapshot.sandbox) continue;
+      if (!snapshot.configFingerprint || snapshot.configFingerprint !== deliveryConfigFingerprint(dispatchConfig)) {
+        logWarn("Recovery held: provider configuration changed or unverified", { jobId: job.id });
+        continue;
+      }
       const channel = job.channel === "sms" ? "sms" : "email";
 
-      if (channel === "sms" && !campaign.sms_body) {
+      if (channel === "sms" && !snapshot.smsBody) {
         // The body it was queued with is gone. Nothing to re-render from, same
         // as the missing-campaign case above.
         await closeJob(supabase, job.id, "failed");
         continue;
       }
 
+      if (channel === "sms" && snapshot.smsFingerprint !== deliveryConfigFingerprint({
+        provider: "twilio", sandbox: client.sandbox_mode === true,
+        credentials: { twilioAccountSid: client.twilio_account_sid ?? undefined, twilioAuthToken: client.twilio_auth_token ?? undefined, twilioPhoneNumber: client.twilio_phone_number ?? undefined }
+      })) continue;
       const result = await drainCampaignJob({
         jobId: job.id,
         channel,
-        smsBody: campaign.sms_body ?? undefined,
-        smsFrom: client.twilio_phone_number ?? undefined,
+        smsBody: snapshot.smsBody ?? undefined,
+        smsFrom: snapshot.smsFrom ?? undefined,
         smsConfig: {
           provider: "twilio",
           credentials: {
@@ -149,22 +169,27 @@ export async function GET(req: NextRequest) {
         },
         workspaceId: campaign.workspace_id,
         campaignId: campaign.id,
-        subject: campaign.subject || "Newsletter update",
-        message: campaign.plain_text || "",
-        messageHtml: campaign.editor_html || "",
-        messageCss: campaign.editor_css || "",
+        subject: snapshot.subject,
+        message: snapshot.message,
+        messageHtml: snapshot.messageHtml,
+        messageCss: snapshot.messageCss,
         // Was `process.env.NEXT_PUBLIC_APP_URL || ""`, which is the frontend -
         // so a campaign finished by recovery mailed the remainder of its
         // audience with dead tracking, dead click-throughs and a dead
         // unsubscribe link, and with "" as the fallback, links reading
         // "/api/track/open?..." with no origin at all.
-        baseUrl: getApiBaseUrl(req),
-        fromEmail: client.sender_email || process.env.SENDGRID_FROM_EMAIL || PLATFORM_FALLBACK_FROM_EMAIL,
-        fromName: client.sender_name || "Veloce",
+        baseUrl: snapshot.baseUrl,
+        fromEmail: snapshot.fromEmail,
+        fromName: snapshot.fromName,
+        branding: snapshot.branding,
         dispatchConfig,
         timeBudgetMs: Math.max(10_000, DRAIN_BUDGET_MS - (Date.now() - startedAt)),
       });
 
+      const { error: syncError } = await supabase.from("campaigns")
+        .update({ ...campaignOutcome(result), updated_by: "cron" })
+        .eq("id", campaign.id).eq("workspace_id", campaign.workspace_id).eq("status", "sending").eq("updated_at", campaign.updated_at);
+      if (syncError) logError(syncError, { scope: "recover.syncCampaign", jobId: job.id });
       results.push({ jobId: job.id, sent: result.sentCount, remaining: result.remaining });
     }
 
@@ -188,4 +213,29 @@ async function closeJob(
     .from("campaign_jobs")
     .update({ status, completed_at: new Date().toISOString() })
     .eq("id", jobId);
+}
+
+/** Reconcile stale claims without automatically re-sending an ambiguous job. */
+async function reconcileStaleCampaigns(supabase: ReturnType<typeof getSupabaseClient>, staleTime: string) {
+  const { data: campaigns, error } = await supabase.from("campaigns")
+    .select("id, workspace_id, updated_at, last_sent_at, delivery_attempt_id").eq("status", "sending")
+    .lt("updated_at", staleTime).order("updated_at").limit(MAX_JOBS_PER_RUN);
+  if (error) { logError(error, { scope: "recover.staleCampaigns" }); return; }
+  for (const campaign of campaigns ?? []) {
+    const { data: job, error: jobError } = await supabase.from("campaign_jobs")
+      .select("id, status, sent_so_far, started_at, delivery_attempt_id").eq("campaign_id", campaign.id)
+      .eq("workspace_id", campaign.workspace_id).order("started_at", { ascending: false })
+      .limit(1).maybeSingle();
+    if (jobError) { logError(jobError, { scope: "recover.staleJob" }); continue; }
+    if (!campaign.delivery_attempt_id) continue; // Legacy claim: require manual review.
+    const currentJob = job && job.delivery_attempt_id === campaign.delivery_attempt_id ? job : null;
+    if (currentJob?.status === "sending") continue;
+    const outcome = currentJob
+      ? campaignOutcome({ sentCount: currentJob.sent_so_far ?? 0, failedCount: currentJob.status === "failed" ? 1 : 0, remaining: 0 })
+      : { status: "draft", sent_count: 0, last_error: "Interrupted before job creation; review before retrying" };
+    const { error: updateError } = await supabase.from("campaigns").update({ ...outcome, scheduled_for: null, updated_by: "cron" })
+      .eq("id", campaign.id).eq("workspace_id", campaign.workspace_id)
+      .eq("status", "sending").eq("updated_at", campaign.updated_at);
+    if (updateError) logError(updateError, { scope: "recover.reconcileCampaign" });
+  }
 }

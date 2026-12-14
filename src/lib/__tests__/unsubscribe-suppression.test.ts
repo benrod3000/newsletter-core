@@ -135,3 +135,35 @@ describe("unsubscribe", () => {
     expect(chain.delete).not.toHaveBeenCalled();
   });
 });
+
+describe("unsubscribe failure responses", () => {
+  it("returns 500 for a failed one-click update", async () => {
+    updateMatches([]);
+    chain.select.mockResolvedValue({ data: null, error: { message: "database unavailable" } });
+    expect((await POST(postWithQuery(TOKEN))).status).toBe(500);
+  });
+
+  it("returns 500 for a failed legacy update", async () => {
+    updateMatches([]);
+    chain.select.mockResolvedValue({ data: null, error: { message: "database unavailable" } });
+    expect((await POST(postWithBody(TOKEN))).status).toBe(500);
+  });
+
+  it("returns 500 when the suppression recheck fails", async () => {
+    updateMatches([]);
+    chain.maybeSingle.mockResolvedValue({ data: null, error: { message: "database unavailable" } });
+    expect((await POST(postWithQuery(TOKEN))).status).toBe(500);
+  });
+
+  it("returns 404 for an unknown one-click token", async () => {
+    updateMatches([]);
+    existingRow(null);
+    expect((await POST(postWithQuery(TOKEN))).status).toBe(404);
+  });
+
+  it("returns 200 for an already suppressed one-click token", async () => {
+    updateMatches([]);
+    existingRow({ id: "sub-1" });
+    expect((await POST(postWithQuery(TOKEN))).status).toBe(200);
+  });
+});

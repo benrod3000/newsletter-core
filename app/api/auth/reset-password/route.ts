@@ -76,17 +76,25 @@ export async function POST(req: NextRequest) {
 
     const passwordHash = await hashPassword(password);
 
-    // Clearing the token in the same statement makes it single-use. Checked,
+    // Matching and clearing the token in the same statement makes it single-use. Checked,
     // because a password that appears to change and does not is worse than one
     // that visibly fails.
-    const { error: updateError } = await supabase
+    const { data: updated, error: updateError } = await supabase
       .from("workspace_users")
       .update({ password_hash: passwordHash, reset_token_hash: null, reset_token_expires_at: null })
-      .eq("id", user.id);
+      .eq("id", user.id)
+      .eq("reset_token_hash", tokenHash)
+      .gt("reset_token_expires_at", new Date().toISOString())
+      .select("id")
+      .maybeSingle();
 
     if (updateError) {
       logError(updateError, { route: "auth.reset-password.update", userId: user.id });
       return NextResponse.json({ error: "Could not reset password. Please try again." }, { status: 500, headers: CORS_HEADERS });
+    }
+
+    if (!updated) {
+      return NextResponse.json({ error: "Invalid or expired reset token." }, { status: 400, headers: CORS_HEADERS });
     }
 
     await logAudit({

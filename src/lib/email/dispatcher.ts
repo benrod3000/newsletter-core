@@ -47,7 +47,7 @@ export async function dispatchEmail(
   }
   const tried: string[] = [];
   const chain = [config.provider];
-  if (config.fallbackProvider && config.fallbackProvider !== config.provider) {
+  if (!params.idempotencyKey && config.fallbackProvider && config.fallbackProvider !== config.provider) {
     chain.push(config.fallbackProvider);
   }
 

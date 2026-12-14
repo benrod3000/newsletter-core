@@ -21,7 +21,8 @@ export class ResendTransport implements EmailTransport {
         html: params.html || undefined,
         text: params.text,
         replyTo: params.replyTo,
-      } as any);
+        headers: params.headers,
+      } as any, params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : undefined);
 
       if (result.error) {
         return {
