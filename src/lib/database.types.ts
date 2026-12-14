@@ -1504,6 +1504,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      process_provider_suppression: {
+        Args: { p_event_id: string; p_workspace_id: string; p_campaign_id: string | null; p_subscriber_id: string; p_email: string; p_event_type: string; p_occurred_at: string }
+        Returns: string
+      }
       asset_claim_stats: {
         Args: { p_since?: string; p_workspace_id: string }
         Returns: {
