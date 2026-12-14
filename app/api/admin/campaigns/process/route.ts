@@ -80,7 +80,7 @@ async function processScheduledCampaigns(req: NextRequest) {
       // delivery. It does mean a workspace with a broken provider retries every
       // five minutes instead of daily; last_error records why each time.
       await supabase.from("campaigns").update({
-        status: "scheduled",
+        status: "sending",
         last_error: err instanceof Error ? err.message : "Send failed",
         updated_by: "cron",
       }).eq("id", campaign.id).eq("status", "sending").eq("last_sent_at", claimStarted);
