@@ -73,13 +73,14 @@ export async function GET(req: NextRequest) {
         continue;
       }
 
-      const { data: campaign } = await supabase
+      const { data: campaign, error: campaignError } = await supabase
         .from("campaigns")
         .select("id, workspace_id, status, updated_at, last_sent_at, delivery_attempt_id, subject, editor_html, editor_css, plain_text, sms_body")
         .eq("id", job.campaign_id)
         .eq("workspace_id", job.workspace_id)
         .maybeSingle();
 
+      if (campaignError) { logError(campaignError, { scope: "recover.loadCampaign", jobId: job.id }); continue; }
       if (!campaign) {
         await closeJob(supabase, job.id, "failed");
         continue;
@@ -95,7 +96,7 @@ export async function GET(req: NextRequest) {
 
       const { data: client, error: clientError } = await supabase
         .from("clients")
-        .select("email_provider, fallback_provider, sandbox_mode, sendgrid_api_key, resend_api_key, sender_email, sender_name, twilio_account_sid, twilio_auth_token, twilio_phone_number")
+        .select("email_provider, fallback_provider, sandbox_mode, sendgrid_api_key, resend_api_key, ses_access_key, ses_secret_key, ses_region, sender_email, sender_name, twilio_account_sid, twilio_auth_token, twilio_phone_number")
         .eq("id", campaign.workspace_id)
         .maybeSingle();
 
@@ -110,7 +111,6 @@ export async function GET(req: NextRequest) {
           workspaceId: campaign.workspace_id,
           jobId: job.id,
         });
-        await closeJob(supabase, job.id, "failed");
         continue;
       }
 
