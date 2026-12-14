@@ -75,7 +75,7 @@ export async function GET(
   }
 
   const { data: subscriber, error: subscriberError } = await subscriberQuery;
-  if (subscriberError || !subscriber) {
+  if (subscriberError || !subscriber || !subscriber.workspace_id) {
     return NextResponse.json({ error: "Subscriber not found." }, { status: 404 });
   }
 
@@ -140,7 +140,7 @@ export async function DELETE(
   }
 
   const { data: subscriber, error: subscriberError } = await subscriberQuery;
-  if (subscriberError || !subscriber) {
+  if (subscriberError || !subscriber || !subscriber.workspace_id) {
     return NextResponse.json({ error: "Subscriber not found." }, { status: 404 });
   }
 
