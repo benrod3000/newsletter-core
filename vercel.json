@@ -81,5 +81,7 @@
         }
       ]
     }
-  ]
+  ],
+  "installCommand": "npm ci --include=dev",
+  "buildCommand": "bash scripts/vercel-build.sh"
 }
