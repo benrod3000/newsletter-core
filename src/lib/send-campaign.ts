@@ -170,6 +170,7 @@ export interface SendCampaignBlastParams {
   audience: Audience | string;
   geoFilter: GeoFilter;
   campaignId: string | null;
+  attemptId?: string;
   baseUrl: string;
   /** Override the drain time budget (defaults to the queue's own). */
   timeBudgetMs?: number;
@@ -211,6 +212,7 @@ export async function sendCampaignBlast(
   const { jobId, queued } = await enqueueCampaignJob({
     workspaceId,
     campaignId,
+    attemptId: params.attemptId,
     audience,
     channel,
     geo: {
@@ -275,6 +277,9 @@ export async function sendCampaignBlast(
   }
   const { fromEmail, fromName, dispatchConfig, branding } = sender;
 
+  const snapshot = { subject: params.subject, message: params.message, messageHtml: params.messageHtml, messageCss: params.messageCss, baseUrl: params.baseUrl, fromEmail, fromName, branding, provider: dispatchConfig.provider, sandbox: dispatchConfig.sandbox === true, smsBody: params.smsBody ?? null, smsFrom: smsSender?.smsFrom ?? null };
+  const { error: snapshotError } = await supabase.from("campaign_jobs").update({ delivery_snapshot: JSON.parse(JSON.stringify(snapshot)) }).eq("id", jobId).is("delivery_snapshot", null);
+  if (snapshotError) throw new Error("Could not persist delivery snapshot");
   const result = await drainCampaignJob({
     jobId,
     workspaceId,
