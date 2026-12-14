@@ -83,6 +83,7 @@ export async function GET(
     .from("campaign_events")
     .select("id, campaign_id, event_type, url, metadata, occurred_at")
     .eq("subscriber_id", id)
+    .eq("workspace_id", subscriber.workspace_id)
     .order("occurred_at", { ascending: false });
 
   if (eventsError) {
@@ -153,20 +154,26 @@ export async function DELETE(
         gdpr_erased_by: admin.username,
       },
     })
-    .eq("subscriber_id", id);
+    .eq("subscriber_id", id)
+    .eq("workspace_id", subscriber.workspace_id);
 
   if (eventUpdateError) {
     return NextResponse.json({ error: `Failed to sanitize subscriber events: ${eventUpdateError.message}` }, { status: 500 });
   }
 
-  let deleteQuery = supabase.from("subscribers").delete().eq("id", id);
-  if (admin.role !== "owner" && admin.clientId) {
-    deleteQuery = supabase.from("subscribers").delete().eq("id", id).eq("workspace_id", admin.clientId);
-  }
+  const { data: removed, error: deleteError } = await supabase
+    .from("subscribers")
+    .delete()
+    .eq("id", id)
+    .eq("workspace_id", subscriber.workspace_id)
+    .select("id");
 
-  const { error: deleteError } = await deleteQuery;
   if (deleteError) {
     return NextResponse.json({ error: `Failed to delete subscriber: ${deleteError.message}` }, { status: 500 });
+  }
+
+  if (!removed?.length) {
+    return NextResponse.json({ error: "Subscriber changed or no longer exists." }, { status: 409 });
   }
 
   await logGdprAuditEvent({
