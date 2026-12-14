@@ -73,21 +73,33 @@ export async function fetchAllRows<T extends { id: string | number }>(
   const pageSize = Math.min(opts.pageSize ?? MAX_ROWS, MAX_ROWS);
   const hardCap = opts.hardCap ?? 500_000;
 
+  if (!Number.isSafeInteger(pageSize) || pageSize < 1 || !Number.isSafeInteger(hardCap) || hardCap < 0) {
+    throw new RangeError("Invalid pagination limits");
+  }
+
   const all: T[] = [];
   let afterId: string | number | null = null;
 
   for (;;) {
-    const { data, error } = await fetchPage(afterId, pageSize);
+    // Probe at most one row beyond the inclusive cap to distinguish exactly
+    // hardCap matches from a truncated result.
+    const requested = Math.min(pageSize, hardCap - all.length + 1);
+    const { data, error } = await fetchPage(afterId, requested);
     if (error) throw new Error(error.message);
 
     const rows = data ?? [];
+    if (rows.length > hardCap - all.length) throw new PaginationCapExceeded(hardCap);
+    if (rows.length > requested) throw new Error("Pagination returned more rows than requested");
+    for (const row of rows) {
+      if (afterId !== null && (typeof row.id !== typeof afterId || row.id <= afterId)) {
+        throw new Error("Pagination cursor did not advance");
+      }
+      afterId = row.id;
+    }
     all.push(...rows);
 
     // A short page means the end. Only a full page implies there may be more,
     // so the common single-page case costs exactly one round trip.
-    if (rows.length < pageSize) return all;
-    if (all.length >= hardCap) throw new PaginationCapExceeded(hardCap);
-
-    afterId = rows[rows.length - 1].id;
+    if (rows.length < requested) return all;
   }
 }
