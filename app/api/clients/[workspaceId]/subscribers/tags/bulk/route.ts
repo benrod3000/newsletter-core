@@ -58,10 +58,12 @@ export const POST = withWorkspace(
     // previous version ignored the result of every batch, so a failure looked
     // identical to success.
     const batchSize = 100;
+    let inserted = 0;
     for (let i = 0; i < rows.length; i += batchSize) {
-      const { error } = await db
+      const { data: written, error } = await db
         .from("subscriber_tags")
-        .upsert(rows.slice(i, i + batchSize), { ignoreDuplicates: true });
+        .upsert(rows.slice(i, i + batchSize), { ignoreDuplicates: true })
+        .select("subscriber_id");
 
       if (error) {
         logError(error, {
@@ -69,12 +71,13 @@ export const POST = withWorkspace(
           workspaceId: ctx.workspaceId,
           batchStart: i,
         });
-        return NextResponse.json({ error: "Failed to apply tag" }, { status: 500 });
+        return NextResponse.json({ error: "Failed to apply tag", tagged: inserted, partial: inserted > 0 }, { status: 500 });
       }
+      inserted += written?.length ?? 0;
     }
 
     return NextResponse.json(
-      { ok: true, tagged: validIds.length, tag: normalizedTag },
+      { ok: true, tagged: inserted, tag: normalizedTag },
       { status: 201 }
     );
   },
