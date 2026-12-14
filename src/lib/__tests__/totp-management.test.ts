@@ -11,6 +11,7 @@ vi.mock("@/lib/supabase", () => ({ getSupabaseClient: () => ({ from: () => {
   const filters: Record<string, unknown> = {};
   const q = {
     eq: (k: string,v: unknown) => { filters[k] = v; return q; },
+    filter: (k: string,op: string,v: unknown) => { filters[k] = { op, value: v }; return q; },
     is: (k: string,v: unknown) => { filters[k] = v; return q; },
     select: () => q,
     update: () => { writing = true; return q; },
@@ -56,7 +57,7 @@ describe("TOTP enrollment management", () => {
   it("requires unchanged enrollment and accepts a valid recovery code", async () => {
     state.enabled = true; state.valid = false;
     expect((await disable.POST(req({ code: "AABBCCDDEE" }))).status).toBe(200);
-    expect(state.filters).toMatchObject({ totp_enabled: true, totp_secret: "ORIGINALSECRET", workspace_id: "workspace" });
+    expect(state.filters).toMatchObject({ totp_enabled: true, totp_secret: "ORIGINALSECRET", workspace_id: "workspace", recovery_codes: { op: "eq", value: "{AABBCCDDEE}" } });
     state.matched = false;
     expect((await disable.POST(req({ code: "AABBCCDDEE" }))).status).toBe(409);
   });

@@ -55,7 +55,7 @@ export async function POST(req: NextRequest) {
       })
       .eq("id", ctx.userId).eq("workspace_id", ctx.workspaceId).eq("is_active", true).eq("totp_enabled", true);
     query = user.totp_secret === null ? query.is("totp_secret", null) : query.eq("totp_secret", user.totp_secret);
-    query = user.recovery_codes === null ? query.is("recovery_codes", null) : query.eq("recovery_codes", `{${user.recovery_codes.join(",")}}`);
+    query = user.recovery_codes === null ? query.is("recovery_codes", null) : query.filter("recovery_codes", "eq", `{${user.recovery_codes.join(",")}}`);
     const { data: updated, error: updateError } = await query.select("id").maybeSingle();
     if (updateError) throw updateError;
     if (!updated) return NextResponse.json({ error: { code: "ENROLLMENT_CONFLICT", message: "Security settings changed; reload and try again" } }, { status: 409 });
