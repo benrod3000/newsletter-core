@@ -6,6 +6,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ### Pending verification and rollout
 
+- Per-form analytics now uses exact workspace-scoped event counts with optional 1–90 day reporting windows, bounded concurrency, and explicit unavailable conversion ratios for missing or zero load counts. Counts are recorded events, not unique visitors. No schema change.
+
 - Geographic summary returns workspace-wide coordinate coverage and confirmed email eligibility inside selected areas. It uses the canonical campaign audience predicate, deduplicates overlapping circles, and reports unavailable counts rather than truncated totals. No migration required.
 
 - Analytics includes a workspace-scoped exact confirmed email audience count, excluding suppressed and non-consenting contacts and missing email addresses. An unavailable count is null rather than zero. This measures eligibility, not delivery; no migration required.
@@ -32,6 +34,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 - OAuth identity verification ([#20](https://github.com/benrod3000/newsletter-core/pull/20)) passed CI and was merged, but is not yet verified on the production alias.
 
 ### Deployment confirmation (later December 14)
+
+- Geographic coverage and confirmed email eligibility ([#28](https://github.com/benrod3000/newsletter-core/pull/28)) verified READY at production commit `16af7bc82b4d546947e4b2f8c108e26c26a7db3a`.
 
 - Capture Forms location privacy ([#26](https://github.com/benrod3000/newsletter-core/pull/26)) and Overview email reachability ([#27](https://github.com/benrod3000/newsletter-core/pull/27)) are included in verified production commit `58fd325646a5767de27e36ffb84052e36cf709f5` (READY). Browser acceptance is outstanding.
 
