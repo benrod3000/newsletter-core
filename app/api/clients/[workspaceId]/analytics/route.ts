@@ -85,6 +85,11 @@ export const GET = withWorkspace<{ workspaceId: string }>(
 
     if (reachabilityError) console.error("Analytics email reachability count error:", reachabilityError);
 
+    const { count: locatedCount, error: locationError } = await supabase
+      .from("subscribers").select("id", { count: "exact", head: true })
+      .eq("workspace_id", workspaceId).not("latitude", "is", null).not("longitude", "is", null);
+    if (locationError) console.error("Analytics location coverage count error:", locationError);
+
     /*
      * Counted by the database, and the daily rows paged.
      *
@@ -159,6 +164,7 @@ export const GET = withWorkspace<{ workspaceId: string }>(
         .select("id, title, sent_count, last_sent_at, created_at")
         .eq("workspace_id", workspaceId)
         .eq("status", "sent")
+        .eq("channel", "email")
         .or(`last_sent_at.gte.${priorStartDate.toISOString()},and(last_sent_at.is.null,created_at.gte.${priorStartDate.toISOString()})`)
         .order("id", { ascending: true })
         .limit(pageSize);
@@ -212,6 +218,9 @@ export const GET = withWorkspace<{ workspaceId: string }>(
       }
       return {
         campaigns_sent: list.length,
+        email_messages_sent: sent,
+        recorded_unique_opens: opens,
+        recorded_unique_clicks: clicks,
         avg_open_rate: sent > 0 ? (opens / sent) * 100 : 0,
         avg_click_rate: sent > 0 ? (clicks / sent) * 100 : 0,
       };
@@ -229,6 +238,8 @@ export const GET = withWorkspace<{ workspaceId: string }>(
           id: c.id,
           name: c.title,
           sent,
+          recorded_unique_opens: opens,
+          recorded_unique_clicks: clicks,
           open_rate: sent > 0 ? (opens / sent) * 100 : 0,
           click_rate: sent > 0 ? (clicks / sent) * 100 : 0,
           sent_at: c.last_sent_at || c.created_at,
@@ -295,6 +306,10 @@ export const GET = withWorkspace<{ workspaceId: string }>(
     return apiSuccess({
       total_subscribers: totalSubscribers || 0,
       reachable_email_subscribers: reachabilityError ? null : reachableEmailCount,
+      located_subscribers: locationError ? null : locatedCount,
+      email_messages_sent: currentSummary.email_messages_sent,
+      recorded_unique_opens: currentSummary.recorded_unique_opens,
+      recorded_unique_clicks: currentSummary.recorded_unique_clicks,
       new_subscribers: newSubscribers,
       lead_magnet: leadMagnet,
       campaigns_sent: currentSummary.campaigns_sent,
@@ -306,12 +321,16 @@ export const GET = withWorkspace<{ workspaceId: string }>(
         new_subscribers: prevNewSubscribers,
         lead_magnet: prevLeadMagnet,
         campaigns_sent: previousSummary.campaigns_sent,
+        email_messages_sent: previousSummary.email_messages_sent,
+        recorded_unique_opens: previousSummary.recorded_unique_opens,
+        recorded_unique_clicks: previousSummary.recorded_unique_clicks,
         avg_open_rate: previousSummary.avg_open_rate,
         avg_click_rate: previousSummary.avg_click_rate,
       },
       period: {
         days,
         start: startDate.toISOString(),
+        end: new Date(now).toISOString(),
         previous_start: priorStartDate.toISOString(),
         truncated: false,
       },
