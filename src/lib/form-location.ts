@@ -1,7 +1,5 @@
-import type { GeoResult } from "./geo";
-
 type Coordinates = { latitude: number | null; longitude: number | null };
-type Location = Coordinates & { postal_code: string | null; country: string | null; region: string | null; city: string | null };
+type Location = Coordinates & { postal_code: string | null; country: string | null; region: string | null; city: string | null; timezone?: string | null };
 
 function coordinates(lat: unknown, lng: unknown): Coordinates | null {
   return typeof lat === "number" && Number.isFinite(lat) && Math.abs(lat) <= 90 &&
@@ -19,7 +17,7 @@ const emptyLocation = (): Location => ({
 export async function resolveFormLocation(
   collectLocation: boolean,
   body: { postal_code?: unknown; browser_latitude?: unknown; browser_longitude?: unknown },
-  lookupIp: () => Promise<GeoResult | null>
+  lookupIp: () => Promise<Location | null>
 ) {
   const declaredPostal = typeof body.postal_code === "string"
     ? body.postal_code.trim().slice(0, 20) || null : null;
@@ -37,6 +35,7 @@ export async function resolveFormLocation(
         submission.country = ipGeo.country;
         submission.region = ipGeo.region;
         submission.city = ipGeo.city;
+        if (ipGeo.timezone) submission.timezone = ipGeo.timezone;
       }
     }
   }
