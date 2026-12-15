@@ -74,8 +74,8 @@ export const GET = withWorkspace<{ workspaceId: string; id: string }>(
       p_radius_km: geo.radius_km ?? undefined,
     });
 
-    if (error) {
-      logError(error, {
+    if (error || count == null || !Number.isSafeInteger(count) || count < 0) {
+      logError(error ?? new Error("Invalid recipient count"), {
         route: "clients.campaigns.audience-estimate",
         workspaceId: ctx.workspaceId,
         id,
@@ -90,7 +90,7 @@ export const GET = withWorkspace<{ workspaceId: string; id: string }>(
 
     return NextResponse.json(
       {
-        count: count ?? 0,
+        count,
         audience: campaign.audience || "confirmed",
         // Echoed back so the UI can say *why* the number is what it is, rather
         // than showing a bare figure the user has to take on trust.
@@ -100,9 +100,11 @@ export const GET = withWorkspace<{ workspaceId: string; id: string }>(
           regions: geo.regions,
           cities: geo.cities,
           radius_km: geo.radius_km,
+          center_lat: geo.center_lat,
+          center_lng: geo.center_lng,
         },
       },
-      { status: 200, headers: CORS }
+      { status: 200, headers: { ...CORS, "Cache-Control": "no-store" } }
     );
   }
 );
