@@ -5,6 +5,7 @@ import { dispatchEmail } from "@/lib/email/dispatcher";
 import { getWorkspaceSender } from "@/lib/send-campaign";
 import { buildHtmlFromEditor } from "@/lib/campaign-personalization";
 import { logError } from "@/lib/logger";
+import { issueReviewReceipt } from "@/lib/broadcast-review";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -37,12 +38,12 @@ const CORS = {
  * point is to see what recipients will see.
  */
 export const POST = withWorkspace<{ workspaceId: string; id: string }>(
-  async ({ req, params }) => {
+  async ({ req, params, ctx }) => {
   const { workspaceId, id } = params;
 
   const body = await req.json().catch(() => null);
   const email = body?.email;
-  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+  if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return NextResponse.json({ error: "Valid test email required" }, { status: 400, headers: CORS });
   }
 
@@ -51,7 +52,7 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
   try {
     const { data: campaign, error: campaignError } = await supabase
       .from("campaigns")
-      .select("id, title, subject, editor_html, editor_css")
+      .select("id, title, subject, editor_html, editor_css, updated_at, status")
       .eq("id", id)
       .eq("workspace_id", workspaceId)
       .maybeSingle();
@@ -62,6 +63,13 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
     }
     if (!campaign) {
       return NextResponse.json({ error: "Campaign not found" }, { status: 404, headers: CORS });
+    }
+
+    if (body.expected_revision !== undefined && body.expected_revision !== campaign.updated_at) {
+      return NextResponse.json({ error: "The saved draft changed. Reopen review before testing." }, { status: 409, headers: CORS });
+    }
+    if (campaign.status !== "draft" && campaign.status !== "scheduled") {
+      return NextResponse.json({ error: "Only drafts or scheduled broadcasts can be tested for review." }, { status: 409, headers: CORS });
     }
 
     // Throws when the workspace has no usable provider, which is the honest outcome:
@@ -100,13 +108,20 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
       );
     }
 
-    await supabase
+    const { data: tested, error: recordError } = await supabase
       .from("campaigns")
       .update({ last_test_sent_at: new Date().toISOString(), last_test_recipient: email })
       .eq("id", id)
-      .eq("workspace_id", workspaceId);
-
-    return NextResponse.json({ ok: true }, { status: 200, headers: CORS });
+      .eq("workspace_id", workspaceId)
+      .eq("updated_at", campaign.updated_at)
+      .eq("status", campaign.status)
+      .select("updated_at").maybeSingle();
+    if (recordError || !tested) {
+      if (recordError) logError(recordError, { route: "campaigns.test.record", workspaceId, id });
+      return NextResponse.json({ error: "Test accepted by provider, but the reviewed revision could not be recorded. Reopen review and test again." }, { status: 409, headers: CORS });
+    }
+    const review_receipt = issueReviewReceipt({ workspaceId, campaignId: id, userId: ctx.userId, revision: tested.updated_at });
+    return NextResponse.json({ ok: true, review_receipt }, { status: 200, headers: { ...CORS, "Cache-Control": "no-store" } });
   } catch (err) {
     logError(err, { route: "campaigns.test", workspaceId, id });
     return NextResponse.json(
