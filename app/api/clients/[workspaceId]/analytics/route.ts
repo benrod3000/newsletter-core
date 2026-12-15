@@ -70,6 +70,21 @@ export const GET = withWorkspace<{ workspaceId: string }>(
       return apiInternalError("Failed to compute subscriber count");
     }
 
+    // Same eligibility predicates as the confirmed email audience in
+    // campaign_audience (migration 074). This is permission to contact, not a
+    // promise of inbox delivery or a campaign-specific recipient count.
+    const { count: reachableEmailCount, error: reachabilityError } = await supabase
+      .from("subscribers")
+      .select("id", { count: "exact", head: true })
+      .eq("workspace_id", workspaceId)
+      .eq("confirmed", true)
+      .eq("suppressed", false)
+      .eq("consent_email_marketing", true)
+      .not("email", "is", null)
+      .neq("email", "");
+
+    if (reachabilityError) console.error("Analytics email reachability count error:", reachabilityError);
+
     /*
      * Counted by the database, and the daily rows paged.
      *
@@ -279,6 +294,7 @@ export const GET = withWorkspace<{ workspaceId: string }>(
 
     return apiSuccess({
       total_subscribers: totalSubscribers || 0,
+      reachable_email_subscribers: reachabilityError ? null : reachableEmailCount,
       new_subscribers: newSubscribers,
       lead_magnet: leadMagnet,
       campaigns_sent: currentSummary.campaigns_sent,
