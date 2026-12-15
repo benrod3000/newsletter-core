@@ -6,6 +6,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ### Pending verification and rollout
 
+- Broadcast audience estimates return radius center coordinates for final-review comparison, reject missing or invalid counts rather than returning zero, and explicitly disable caching. No send pipeline or schema changes.
+
 - Per-form analytics now uses exact workspace-scoped event counts with optional 1–90 day reporting windows, bounded concurrency, and explicit unavailable conversion ratios for missing or zero load counts. Counts are recorded events, not unique visitors. No schema change.
 
 - Geographic summary returns workspace-wide coordinate coverage and confirmed email eligibility inside selected areas. It uses the canonical campaign audience predicate, deduplicates overlapping circles, and reports unavailable counts rather than truncated totals. No migration required.
