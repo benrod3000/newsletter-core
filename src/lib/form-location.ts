@@ -22,10 +22,12 @@ export async function resolveFormLocation(
   const declaredPostal = typeof body.postal_code === "string"
     ? body.postal_code.trim().slice(0, 20) || null : null;
   const submission = emptyLocation();
+  let locationSource: "disabled" | "unavailable" | "browser_reported" | "ip_estimate" = collectLocation === true ? "unavailable" : "disabled";
   if (collectLocation === true) {
     const browser = coordinates(body.browser_latitude, body.browser_longitude);
     if (browser) {
       Object.assign(submission, browser);
+      locationSource = "browser_reported";
     } else {
       const ipGeo = await lookupIp();
       if (ipGeo) {
@@ -36,11 +38,12 @@ export async function resolveFormLocation(
         submission.region = ipGeo.region;
         submission.city = ipGeo.city;
         if (ipGeo.timezone) submission.timezone = ipGeo.timezone;
+        if (Object.values(submission).some(value => value !== null)) locationSource = "ip_estimate";
       }
     }
   }
   const contact = declaredPostal
     ? { ...emptyLocation(), postal_code: declaredPostal }
     : { ...submission };
-  return { submission, contact };
+  return { submission, contact, locationSource };
 }
