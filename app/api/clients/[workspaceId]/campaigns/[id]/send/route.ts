@@ -8,6 +8,7 @@ import { sendCampaignBlast } from "@/lib/send-campaign";
 import { getApiBaseUrl, parseGeoFilter } from "@/lib/geo-utils";
 import { audit, AUDIT_ACTIONS } from "@/lib/audit-log";
 import { logError } from "@/lib/logger";
+import { verifyReviewReceipt } from "@/lib/broadcast-review";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -53,7 +54,7 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
 
     const { data: campaign, error: loadError } = await supabase
       .from("campaigns")
-      .select("id, workspace_id, subject, audience, geo_filter, editor_html, editor_css, plain_text, status")
+      .select("id, workspace_id, subject, audience, geo_filter, editor_html, editor_css, plain_text, status, updated_at")
       .eq("id", id)
       .eq("workspace_id", ctx.workspaceId)
       .maybeSingle();
@@ -77,6 +78,11 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
       );
     }
 
+    const body = await req.json().catch(() => null);
+    if (!verifyReviewReceipt(body?.review_receipt, { workspaceId: ctx.workspaceId, campaignId: id, userId: ctx.userId, revision: campaign.updated_at })) {
+      return NextResponse.json({ error: "The test review is missing, expired or out of date. Reopen review and send a new test." }, { status: 409, headers: CORS });
+    }
+
     // Claim the campaign before any mail moves. Two concurrent requests race
     // here, and the loser's update matches no row because the status is no
     // longer draft/scheduled - so exactly one send proceeds.
@@ -88,6 +94,7 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
       .eq("id", id)
       .eq("workspace_id", ctx.workspaceId)
       .in("status", ["draft", "scheduled"])
+      .eq("updated_at", campaign.updated_at)
       .select("id")
       .maybeSingle();
 
