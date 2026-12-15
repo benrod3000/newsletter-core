@@ -6,6 +6,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ### Pending verification and rollout
 
+- Analytics includes a workspace-scoped exact confirmed email audience count, excluding suppressed and non-consenting contacts and missing email addresses. An unavailable count is null rather than zero. This measures eligibility, not delivery; no migration required.
+
 - Capture form submissions honor the stored automatic location setting before any IP lookup or browser coordinates are accepted. Disabled forms no longer persist submission IP addresses; rate limiting still uses the request IP. Declared postal codes are kept separate from inferred submission locations, and coordinate pairs are validated. No schema migration required; existing stored locations are unchanged. Declared postal codes still need independent geocoding before they can be included in radius targeting.
 
 ### Released
