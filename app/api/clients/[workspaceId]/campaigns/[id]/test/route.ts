@@ -121,7 +121,7 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
       return NextResponse.json({ error: "Test accepted by provider, but the reviewed revision could not be recorded. Reopen review and test again." }, { status: 409, headers: CORS });
     }
     const review_receipt = issueReviewReceipt({ workspaceId, campaignId: id, userId: ctx.userId, revision: tested.updated_at });
-    return NextResponse.json({ ok: true, review_receipt }, { status: 200, headers: { ...CORS, "Cache-Control": "no-store" } });
+    return NextResponse.json({ ok: true, review_receipt, revision: tested.updated_at }, { status: 200, headers: { ...CORS, "Cache-Control": "no-store" } });
   } catch (err) {
     logError(err, { route: "campaigns.test", workspaceId, id });
     return NextResponse.json(
