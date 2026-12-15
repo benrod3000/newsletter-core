@@ -26,3 +26,7 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 ### Deployment confirmation (later December 14)
 
 - OAuth identity verification ([#20](https://github.com/benrod3000/newsletter-core/pull/20)) is confirmed on the production alias at commit `b866ef6926eaa373622de48f393be644fb49d362` (READY). Google identities require explicit email verification, and unsuccessful or ambiguous account lookups are rejected. Full provider sign-in and signup acceptance still require testing.
+
+### Next release
+
+- Capture form submissions respect configured location collection, require explicit consent for device coordinates, and preserve a declared postal code without silently inferring location from IP. Existing location records are not rewritten. Postal-only contacts require a separate ZIP geocoding workflow before they can appear on the radius map. Pending production verification.
