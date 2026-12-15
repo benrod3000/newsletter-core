@@ -6,6 +6,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ### Pending verification and rollout
 
+- Workspace broadcast send and schedule requests require a short-lived signed receipt issued after a provider-accepted test for the same saved campaign revision, workspace, and account. Conditional revision/status writes reject concurrent changes, and scheduled broadcasts must be unscheduled before editing. No migration. Coordinate deployment with the matching frontend; older clients cannot submit without a receipt. Legacy admin routes and provider/branding changes are outside this guarantee.
+
 - Analytics separates email broadcast cohorts from SMS, exposes recorded unique engagement totals and sent denominators for current/prior periods, and returns current coordinate coverage and the reporting end timestamp. Existing rate fields remain compatible; zero-denominator presentation is handled by the frontend. No schema changes.
 
 ## December 14, 2026

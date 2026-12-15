@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { isUuid } from "@/lib/route-params";
 import { withWorkspace } from "@/lib/with-workspace";
 import { logError } from "@/lib/logger";
+import { verifyReviewReceipt } from "@/lib/broadcast-review";
 import { logAudit, extractRequestMeta, audit, AUDIT_ACTIONS } from "@/lib/audit-log";
 import { isValidAudience, FIXED_AUDIENCES } from "@/lib/send-campaign";
 
@@ -20,7 +21,7 @@ export const PATCH = withWorkspace<{ workspaceId: string; id: string }>(
 
     const { data: existing, error: checkError } = await db
       .from("campaigns")
-      .select("id, status")
+      .select("id, status, updated_at")
       .eq("id", id)
       .eq("workspace_id", ctx.workspaceId)
       .maybeSingle();
@@ -52,11 +53,15 @@ export const PATCH = withWorkspace<{ workspaceId: string; id: string }>(
       updateData.status = "draft";
       updateData.scheduled_for = null;
     } else if (body.schedule_now) {
-      if (existing.status === "sent" || existing.status === "sending") {
+      if (existing.status !== "draft" && existing.status !== "scheduled") {
         return NextResponse.json(
           { error: `This campaign is already ${existing.status}.` },
           { status: 409, headers: CORS }
         );
+      }
+
+      if (!verifyReviewReceipt(body.review_receipt, { workspaceId: ctx.workspaceId, campaignId: id, userId: ctx.userId, revision: existing.updated_at })) {
+        return NextResponse.json({ error: "The test review is missing, expired or out of date. Reopen review and send a new test." }, { status: 409, headers: CORS });
       }
 
       // `schedule_for` was previously passed straight through with
@@ -98,6 +103,9 @@ export const PATCH = withWorkspace<{ workspaceId: string; id: string }>(
       updateData.status = "scheduled";
       updateData.scheduled_for = scheduledFor;
     } else {
+      if (existing.status !== "draft") {
+        return NextResponse.json({ error: "Only draft broadcasts can be edited. Unschedule before making changes." }, { status: 409, headers: CORS });
+      }
       if (body.title !== undefined) updateData.title = body.title;
       if (body.subject !== undefined) updateData.subject = body.subject;
       if (body.audience !== undefined) {
@@ -132,12 +140,18 @@ export const PATCH = withWorkspace<{ workspaceId: string; id: string }>(
       .update(updateData)
       .eq("id", id)
       .eq("workspace_id", ctx.workspaceId)
+      .eq("updated_at", existing.updated_at)
+      .eq("status", existing.status)
       .select("*")
-      .single();
+      .maybeSingle();
 
     if (error) {
       logError(error, { route: "clients.campaigns.update", workspaceId: ctx.workspaceId, id });
       return NextResponse.json({ error: "Failed to update campaign" }, { status: 500, headers: CORS });
+    }
+
+    if (!data) {
+      return NextResponse.json({ error: "The broadcast changed while you were editing or reviewing it. Reload and try again." }, { status: 409, headers: CORS });
     }
 
     // Only the scheduling transition is audited, not every keystroke-driven
