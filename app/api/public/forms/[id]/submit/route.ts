@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
-import { geolocateIP } from "@/lib/geo";
+import { readFormIpContext } from "@/lib/form-ip-context";
 import { resolveFormLocation } from "@/lib/form-location";
 import { rateLimit } from "@/lib/rate-limit";
 import { isDisposableEmail } from "@/lib/disposable-emails";
@@ -172,9 +172,11 @@ export async function POST(
   const userAgent = req.headers.get("user-agent") || null;
   const referrer = req.headers.get("referer") || null;
 
-  // The stored form setting governs automatic location, not the submitted body.
+  // Capture trusted edge context without an external IP lookup. Respect existing
+  // forms that explicitly disabled collection; device coordinates remain optional.
+  const ipContext = widget.collect_location ? readFormIpContext(req.headers) : null;
   const { submission: submissionGeo, contact: contactGeo } = await resolveFormLocation(
-    widget.collect_location, body, () => geolocateIP(ip)
+    widget.collect_location, body, async () => ipContext?.location ?? null
   );
   const finalFirstName = body.first_name?.trim().slice(0, 80) || null;
   const finalLastName = body.last_name?.trim().slice(0, 80) || null;
@@ -183,7 +185,7 @@ export async function POST(
   // stored as null rather than as a guess: an unsendable number is visible and
   // skippable, a wrongly guessed one texts a stranger. See `src/lib/phone.ts`.
   const phoneCountry = widget.collect_location
-    ? submissionGeo.country ?? req.headers.get("x-vercel-ip-country") ?? null : null;
+    ? ipContext?.location?.country ?? null : null;
   const finalPhone = toE164(body.phone, phoneCountry);
   const finalMessage = body.message?.trim().slice(0, 2000) || null;
   const smsConsentGiven = body.sms_consent === true;
@@ -246,7 +248,7 @@ export async function POST(
     workspace_id: workspaceId,
     email,
     message: finalMessage,
-    ip_address: widget.collect_location ? ip : null,
+    ip_address: ipContext?.ipAddress ?? null,
     user_agent: userAgent,
     referrer: referrer,
     latitude: submissionGeo.latitude,
@@ -428,6 +430,7 @@ async function resolveSubscriber({
         country: contactGeo.country,
         region: contactGeo.region,
         city: contactGeo.city,
+        timezone: contactGeo.timezone ?? null,
         latitude: contactGeo.latitude,
         longitude: contactGeo.longitude,
         consent_source: `widget:${slug}`,
