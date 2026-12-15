@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { withWorkspace } from "@/lib/with-workspace";
 import { logError } from "@/lib/logger";
-import { parseGeoAreas, countSubscribersInAreas, fetchGeoClusters } from "@/lib/geo-areas";
+import { parseGeoAreas, countSubscribersInAreas, countEmailRecipientsInAreas, fetchGeoClusters } from "@/lib/geo-areas";
 
 /**
  * GET /api/clients/[workspaceId]/subscribers/geo-summary
@@ -24,7 +24,7 @@ import { parseGeoAreas, countSubscribersInAreas, fetchGeoClusters } from "@/lib/
  *   inRange: number|null, // exact, null when no areas were given
  * }
  */
-export const GET = withWorkspace(async ({ req, ctx }) => {
+export const GET = withWorkspace(async ({ req, ctx, db }) => {
   const url = new URL(req.url);
   const areas = parseGeoAreas(url.searchParams);
 
@@ -37,14 +37,27 @@ export const GET = withWorkspace(async ({ req, ctx }) => {
      * needs them on the same paint, and two round trips from a debounced slider
      * is twice the chance of the count and the map disagreeing on screen.
      */
-    const [clusters, inRange] = await Promise.all([
+    const [clusters, inRange, emailEligibleInRange, coverage] = await Promise.all([
       fetchGeoClusters(ctx.workspaceId, { precision }),
       areas.length > 0 ? countSubscribersInAreas(ctx.workspaceId, areas) : Promise.resolve(null),
+      areas.length > 0 ? countEmailRecipientsInAreas(ctx.workspaceId, areas).catch(err => {
+        logError(err, { route: "clients.subscribers.geo-summary.eligibility", workspaceId: ctx.workspaceId });
+        return null;
+      }) : Promise.resolve(null),
+      (async () => {
+        const [total, located] = await Promise.all([
+          db.from("subscribers").select("id", { count: "exact", head: true }).eq("workspace_id", ctx.workspaceId),
+          db.from("subscribers").select("id", { count: "exact", head: true }).eq("workspace_id", ctx.workspaceId)
+            .not("latitude", "is", null).not("longitude", "is", null),
+        ]);
+        if (total.error || located.error || total.count == null || located.count == null || located.count > total.count) return null;
+        return { total: total.count, located: located.count };
+      })().catch(() => null),
     ]);
 
     const plotted = clusters.reduce((sum, c) => sum + (c.total ?? 0), 0);
 
-    return NextResponse.json({ clusters, plotted, inRange }, { status: 200 });
+    return NextResponse.json({ clusters, plotted, inRange, emailEligibleInRange, coverage }, { status: 200 });
   } catch (err) {
     logError(err, {
       route: "clients.subscribers.geo-summary",
