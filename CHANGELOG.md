@@ -6,6 +6,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ### Pending verification and rollout
 
+- Submission location provenance and independent IP-derived geography are prepared in an additive migration and application update. Existing submissions remain unknown rather than being retroactively classified; IP geography survives optional browser coordinates or a declared postal code. Disabled collection remains disabled. Requires full-schema CI, tracked production migration, generated types and security verification before deployment. No customer-facing UI change in this step.
+
 - Capture forms with location collection enabled read validated Vercel edge IP and approximate geographic data without the previous plaintext external lookup. Partial location data remains usable without invented coordinates. New contact records can retain IP-derived time zone; raw IP stays on the submission, not copied to the contact. Existing disabled forms remain disabled. Detailed independent IP snapshots and provenance require a later schema migration. Coordinate with frontend default and disclosure changes.
 
 - Workspace broadcast send and schedule requests require a short-lived signed receipt issued after a provider-accepted test for the same saved campaign revision, workspace, and account. Conditional revision/status writes reject concurrent changes, and scheduled broadcasts must be unscheduled before editing. No migration. Coordinate deployment with the matching frontend; older clients cannot submit without a receipt. Legacy admin routes and provider/branding changes are outside this guarantee.
