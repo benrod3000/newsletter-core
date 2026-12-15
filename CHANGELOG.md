@@ -6,6 +6,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ### Pending verification and rollout
 
+- Workspace broadcast send and schedule requests now require a short-lived signed receipt issued after a provider-accepted test for the same saved campaign revision, workspace, and account. Conditional revision/status writes reject concurrent changes, and scheduled broadcasts must be unscheduled before editing. No migration. Coordinate deployment with the matching frontend; older clients cannot submit without a receipt. Legacy admin routes and provider/branding changes are outside this guarantee.
+
 - Broadcast audience estimates return radius center coordinates for final-review comparison, reject missing or invalid counts rather than returning zero, and explicitly disable caching. No send pipeline or schema changes.
 
 - Per-form analytics now uses exact workspace-scoped event counts with optional 1–90 day reporting windows, bounded concurrency, and explicit unavailable conversion ratios for missing or zero load counts. Counts are recorded events, not unique visitors. No schema change.
