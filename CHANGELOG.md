@@ -2,6 +2,12 @@
 
 The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
 
+## December 15, 2026
+
+### Pending verification and rollout
+
+- Analytics separates email broadcast cohorts from SMS, exposes recorded unique engagement totals and sent denominators for current/prior periods, and returns current coordinate coverage and the reporting end timestamp. Existing rate fields remain compatible; zero-denominator presentation is handled by the frontend. No schema changes.
+
 ## December 14, 2026
 
 ### Pending verification and rollout
