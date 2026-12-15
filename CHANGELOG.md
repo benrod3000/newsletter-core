@@ -6,6 +6,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ### Pending verification and rollout
 
+- Geographic summary returns workspace-wide coordinate coverage and confirmed email eligibility inside selected areas. It uses the canonical campaign audience predicate, deduplicates overlapping circles, and reports unavailable counts rather than truncated totals. No migration required.
+
 - Analytics includes a workspace-scoped exact confirmed email audience count, excluding suppressed and non-consenting contacts and missing email addresses. An unavailable count is null rather than zero. This measures eligibility, not delivery; no migration required.
 
 - Capture form submissions honor the stored automatic location setting before any IP lookup or browser coordinates are accepted. Disabled forms no longer persist submission IP addresses; rate limiting still uses the request IP. Declared postal codes are kept separate from inferred submission locations, and coordinate pairs are validated. No schema migration required; existing stored locations are unchanged. Declared postal codes still need independent geocoding before they can be included in radius targeting.
@@ -30,5 +32,7 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 - OAuth identity verification ([#20](https://github.com/benrod3000/newsletter-core/pull/20)) passed CI and was merged, but is not yet verified on the production alias.
 
 ### Deployment confirmation (later December 14)
+
+- Capture Forms location privacy ([#26](https://github.com/benrod3000/newsletter-core/pull/26)) and Overview email reachability ([#27](https://github.com/benrod3000/newsletter-core/pull/27)) are included in verified production commit `58fd325646a5767de27e36ffb84052e36cf709f5` (READY). Browser acceptance is outstanding.
 
 - OAuth identity verification ([#20](https://github.com/benrod3000/newsletter-core/pull/20)) is confirmed on the production alias at commit `b866ef6926eaa373622de48f393be644fb49d362` (READY). Google identities require explicit email verification, and unsuccessful or ambiguous account lookups are rejected. Full provider sign-in and signup acceptance still require testing.
