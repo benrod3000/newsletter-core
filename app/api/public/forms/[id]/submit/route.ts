@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
 import { geolocateIP } from "@/lib/geo";
+import { resolveFormLocation } from "@/lib/form-location";
 import { rateLimit } from "@/lib/rate-limit";
 import { isDisposableEmail } from "@/lib/disposable-emails";
 import { verifyTurnstileToken } from "@/lib/turnstile";
@@ -128,7 +129,7 @@ export async function POST(
   // delivering rather than "your download".
   const { data: widget, error: widgetError } = await supabase
     .from("widgets")
-    .select("id, workspace_id, slug, list_id, download_url, asset_id, is_active, type, name, headline, email_subject, email_body, email_heading, subscribe_to_list, assets(public_url)")
+    .select("id, workspace_id, slug, list_id, download_url, asset_id, is_active, type, name, headline, email_subject, email_body, email_heading, subscribe_to_list, collect_location, assets(public_url)")
     .eq("id", id)
     .maybeSingle();
 
@@ -171,20 +172,19 @@ export async function POST(
   const userAgent = req.headers.get("user-agent") || null;
   const referrer = req.headers.get("referer") || null;
 
-  // Browser GPS overrides the IP lookup.
-  const ipGeo = await geolocateIP(ip);
-  const finalLatitude = body.browser_latitude ?? ipGeo?.latitude ?? null;
-  const finalLongitude = body.browser_longitude ?? ipGeo?.longitude ?? null;
-  const finalPostalCode = ipGeo?.postal_code ?? null;
+  // The stored form setting governs automatic location, not the submitted body.
+  const { submission: submissionGeo, contact: contactGeo } = await resolveFormLocation(
+    widget.collect_location, body, () => geolocateIP(ip)
+  );
   const finalFirstName = body.first_name?.trim().slice(0, 80) || null;
   const finalLastName = body.last_name?.trim().slice(0, 80) || null;
   // Normalized to E.164 on the way in, so the STOP webhook can match a number
   // exactly rather than by trailing wildcard. A number that cannot be resolved is
   // stored as null rather than as a guess: an unsendable number is visible and
   // skippable, a wrongly guessed one texts a stranger. See `src/lib/phone.ts`.
-  const phoneCountry = ipGeo?.country ?? req.headers.get("x-vercel-ip-country") ?? null;
+  const phoneCountry = widget.collect_location
+    ? submissionGeo.country ?? req.headers.get("x-vercel-ip-country") ?? null : null;
   const finalPhone = toE164(body.phone, phoneCountry);
-  const finalUserPostal = body.postal_code?.trim().slice(0, 20) || null;
   const finalMessage = body.message?.trim().slice(0, 2000) || null;
   const smsConsentGiven = body.sms_consent === true;
 
@@ -196,14 +196,9 @@ export async function POST(
     finalFirstName,
     finalLastName,
     finalPhone,
-    finalUserPostal,
-    finalPostalCode,
-    finalLatitude,
-    finalLongitude,
+    contactGeo,
     smsConsentGiven,
     subscribesToList: widget.subscribe_to_list === true,
-    ipGeo,
-    req,
   });
 
   if (subscriberError || !subscriberId) {
@@ -251,12 +246,12 @@ export async function POST(
     workspace_id: workspaceId,
     email,
     message: finalMessage,
-    ip_address: ip,
+    ip_address: widget.collect_location ? ip : null,
     user_agent: userAgent,
     referrer: referrer,
-    latitude: finalLatitude,
-    longitude: finalLongitude,
-    postal_code: finalPostalCode,
+    latitude: submissionGeo.latitude,
+    longitude: submissionGeo.longitude,
+    postal_code: submissionGeo.postal_code,
   });
 
   if (submissionError) {
@@ -372,14 +367,9 @@ async function resolveSubscriber({
   finalFirstName,
   finalLastName,
   finalPhone,
-  finalUserPostal,
-  finalPostalCode,
-  finalLatitude,
-  finalLongitude,
+  contactGeo,
   smsConsentGiven,
   subscribesToList,
-  ipGeo,
-  req,
 }: {
   supabase: ReturnType<typeof getSupabaseClient>;
   workspaceId: string;
@@ -388,14 +378,9 @@ async function resolveSubscriber({
   finalFirstName: string | null;
   finalLastName: string | null;
   finalPhone: string | null;
-  finalUserPostal: string | null;
-  finalPostalCode: string | null;
-  finalLatitude: number | null;
-  finalLongitude: number | null;
+  contactGeo: Awaited<ReturnType<typeof resolveFormLocation>>["contact"];
   smsConsentGiven: boolean;
   subscribesToList: boolean;
-  ipGeo: Awaited<ReturnType<typeof geolocateIP>>;
-  req: NextRequest;
 }): Promise<{
   subscriberId: string | null;
   suppressed: boolean;
@@ -417,10 +402,6 @@ async function resolveSubscriber({
   let current = existing;
 
   if (!current) {
-    const geoCountry = ipGeo?.country ?? req.headers.get("x-vercel-ip-country") ?? null;
-    const geoRegion = ipGeo?.region ?? req.headers.get("x-vercel-ip-country-region") ?? null;
-    const geoCity = ipGeo?.city ?? req.headers.get("x-vercel-ip-city") ?? null;
-
     const { data: newSub, error: createError } = await supabase
       .from("subscribers")
       .insert({
@@ -431,7 +412,7 @@ async function resolveSubscriber({
         phone_number: finalPhone,
         sms_consent: smsConsentGiven,
         sms_consented_at: smsConsentGiven ? new Date().toISOString() : null,
-        postal_code: finalPostalCode || finalUserPostal,
+        postal_code: contactGeo.postal_code,
         confirmed: true, // widget signups are single opt-in by default
         // Consent follows what the form actually asked for. A one-time lead magnet
         // takes an address in exchange for a file and promises nothing further, so
@@ -444,11 +425,11 @@ async function resolveSubscriber({
           ? "I agree to receive emails from this sender."
           : "Requested a one-time download. No marketing consent given.",
         consented_at: new Date().toISOString(),
-        country: geoCountry,
-        region: geoRegion,
-        city: geoCity,
-        latitude: finalLatitude,
-        longitude: finalLongitude,
+        country: contactGeo.country,
+        region: contactGeo.region,
+        city: contactGeo.city,
+        latitude: contactGeo.latitude,
+        longitude: contactGeo.longitude,
         consent_source: `widget:${slug}`,
       })
       .select("id, unsubscribe_token")
@@ -493,8 +474,8 @@ async function resolveSubscriber({
   if (finalFirstName && !current.first_name) updates.first_name = finalFirstName;
   if (finalLastName && !current.last_name) updates.last_name = finalLastName;
   if (finalPhone && !current.phone_number) updates.phone_number = finalPhone;
-  if ((finalPostalCode || finalUserPostal) && !current.postal_code) {
-    updates.postal_code = finalPostalCode || finalUserPostal;
+  if (contactGeo.postal_code && !current.postal_code && current.latitude == null) {
+    updates.postal_code = contactGeo.postal_code;
   }
 
   // Granting consent is recorded; the absence of a tick is not treated as
@@ -506,9 +487,10 @@ async function resolveSubscriber({
 
   // Coordinates only when there are none, matching the previous behaviour: a
   // stored location is likely more deliberate than an IP guess.
-  if (finalLatitude != null && finalLongitude != null && current.latitude == null) {
-    updates.latitude = finalLatitude;
-    updates.longitude = finalLongitude;
+  if (contactGeo.latitude != null && contactGeo.longitude != null && current.latitude == null &&
+      (!current.postal_code || current.postal_code === contactGeo.postal_code)) {
+    updates.latitude = contactGeo.latitude;
+    updates.longitude = contactGeo.longitude;
   }
 
   if (Object.keys(updates).length > 0) {

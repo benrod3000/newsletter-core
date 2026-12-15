@@ -4,6 +4,10 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 14, 2026
 
+### Pending verification and rollout
+
+- Capture form submissions honor the stored automatic location setting before any IP lookup or browser coordinates are accepted. Disabled forms no longer persist submission IP addresses; rate limiting still uses the request IP. Declared postal codes are kept separate from inferred submission locations, and coordinate pairs are validated. No schema migration required; existing stored locations are unchanged. Declared postal codes still need independent geocoding before they can be included in radius targeting.
+
 ### Released
 
 - Integrated campaign lifecycle, recipient consent, delivery integrity, subscriber management, privacy and reporting safeguards ([#14](https://github.com/benrod3000/newsletter-core/pull/14)).
