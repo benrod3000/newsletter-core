@@ -26,7 +26,12 @@ import { parseGeoAreas, countSubscribersInAreas, countEmailRecipientsInAreas, fe
  */
 export const GET = withWorkspace(async ({ req, ctx, db }) => {
   const url = new URL(req.url);
-  const areas = parseGeoAreas(url.searchParams);
+  let areas: ReturnType<typeof parseGeoAreas>;
+  try {
+    areas = parseGeoAreas(url.searchParams);
+  } catch {
+    return NextResponse.json({ error: "Invalid geographic selection. Check all coordinates and radii." }, { status: 400 });
+  }
 
   const rawPrecision = parseInt(url.searchParams.get("precision") ?? "2", 10);
   const precision = Number.isFinite(rawPrecision) ? Math.min(Math.max(rawPrecision, 0), 6) : 2;
