@@ -44,7 +44,7 @@ jobs:
       - name: Verify submission provenance migration
         run: |
           docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
-          DO $ BEGIN
+          DO $check$ BEGIN
             IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='widget_submissions' AND column_name='ip_context' AND data_type='jsonb' AND is_nullable='YES') THEN
               RAISE EXCEPTION 'Missing nullable IP context';
             END IF;
@@ -57,7 +57,7 @@ jobs:
             IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.widget_submissions'::regclass) THEN
               RAISE EXCEPTION 'Submission RLS disabled';
             END IF;
-          END $;
+          END $check$;
           SQL
       - name: Generate local database types
         run: supabase gen types typescript --local > /tmp/database.types.ts
