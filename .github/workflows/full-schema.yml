@@ -57,6 +57,12 @@ jobs:
             IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.widget_submissions'::regclass) THEN
               RAISE EXCEPTION 'Submission RLS disabled';
             END IF;
+            IF has_column_privilege('authenticated', 'public.widget_submissions', 'ip_address', 'SELECT') OR has_column_privilege('authenticated', 'public.widget_submissions', 'ip_context', 'SELECT') OR has_table_privilege('authenticated', 'public.widget_submissions', 'INSERT') THEN
+              RAISE EXCEPTION 'Restricted submission fields or writes are accessible';
+            END IF;
+            IF NOT has_column_privilege('authenticated', 'public.widget_submissions', 'id', 'SELECT') OR NOT has_column_privilege('authenticated', 'public.widget_submissions', 'email', 'SELECT') OR NOT has_column_privilege('service_role', 'public.widget_submissions', 'ip_context', 'SELECT') THEN
+              RAISE EXCEPTION 'Required submission access is missing';
+            END IF;
           END $check$;
           SQL
       - name: Generate local database types
