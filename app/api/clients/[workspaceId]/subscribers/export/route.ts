@@ -116,7 +116,12 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
     | "confirmed" | "suppressed" | "suppressed_reason" | "created_at"
   >;
 
-  const areas = parseGeoAreas(params);
+  let areas: ReturnType<typeof parseGeoAreas>;
+  try {
+    areas = parseGeoAreas(params);
+  } catch {
+    return NextResponse.json({ error: "Invalid geographic selection. Check all coordinates and radii." }, { status: 400 });
+  }
   const search = params.get("search");
 
   /*
