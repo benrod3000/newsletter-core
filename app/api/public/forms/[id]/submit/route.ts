@@ -199,6 +199,7 @@ export async function POST(
     finalLastName,
     finalPhone,
     contactGeo,
+    coordinateSource: contactGeo.latitude != null && contactGeo.longitude != null && (locationSource === "ip_estimate" || locationSource === "browser_reported") ? locationSource : null,
     smsConsentGiven,
     subscribesToList: widget.subscribe_to_list === true,
   });
@@ -372,6 +373,7 @@ async function resolveSubscriber({
   finalLastName,
   finalPhone,
   contactGeo,
+  coordinateSource,
   smsConsentGiven,
   subscribesToList,
 }: {
@@ -383,6 +385,7 @@ async function resolveSubscriber({
   finalLastName: string | null;
   finalPhone: string | null;
   contactGeo: Awaited<ReturnType<typeof resolveFormLocation>>["contact"];
+  coordinateSource: "ip_estimate" | "browser_reported" | null;
   smsConsentGiven: boolean;
   subscribesToList: boolean;
 }): Promise<{
@@ -394,7 +397,7 @@ async function resolveSubscriber({
   // `unsubscribe_token` is read so the lead magnet email can carry a working
   // opt-out link. CAN-SPAM wants the mechanism in the message, not just a header.
   const EXISTING_COLUMNS =
-    "id, confirmed, suppressed, unsubscribe_token, first_name, last_name, phone_number, sms_consent, postal_code, latitude";
+    "id, confirmed, suppressed, unsubscribe_token, first_name, last_name, phone_number, sms_consent, postal_code, latitude, longitude";
 
   const { data: existing } = await supabase
     .from("subscribers")
@@ -435,6 +438,7 @@ async function resolveSubscriber({
         timezone: contactGeo.timezone ?? null,
         latitude: contactGeo.latitude,
         longitude: contactGeo.longitude,
+        coordinate_source: coordinateSource,
         consent_source: `widget:${slug}`,
       })
       .select("id, unsubscribe_token")
@@ -479,9 +483,6 @@ async function resolveSubscriber({
   if (finalFirstName && !current.first_name) updates.first_name = finalFirstName;
   if (finalLastName && !current.last_name) updates.last_name = finalLastName;
   if (finalPhone && !current.phone_number) updates.phone_number = finalPhone;
-  if (contactGeo.postal_code && !current.postal_code && current.latitude == null) {
-    updates.postal_code = contactGeo.postal_code;
-  }
 
   // Granting consent is recorded; the absence of a tick is not treated as
   // withdrawal.
@@ -490,19 +491,32 @@ async function resolveSubscriber({
     updates.sms_consented_at = new Date().toISOString();
   }
 
-  // Coordinates only when there are none, matching the previous behaviour: a
-  // stored location is likely more deliberate than an IP guess.
-  if (contactGeo.latitude != null && contactGeo.longitude != null && current.latitude == null &&
+  // Compare-and-set the location independently of names/consent. A concurrent
+  // import or manual edit must win over approximate capture form enrichment.
+  if (current.latitude == null && current.longitude == null &&
       (!current.postal_code || current.postal_code === contactGeo.postal_code)) {
-    updates.latitude = contactGeo.latitude;
-    updates.longitude = contactGeo.longitude;
+    const patch: TablesUpdate<"subscribers"> = {};
+    if (contactGeo.postal_code && !current.postal_code) patch.postal_code = contactGeo.postal_code;
+    if (contactGeo.latitude != null && contactGeo.longitude != null && coordinateSource) {
+      patch.latitude = contactGeo.latitude;
+      patch.longitude = contactGeo.longitude;
+      patch.coordinate_source = coordinateSource;
+    }
+    if (Object.keys(patch).length) {
+      let query = supabase.from("subscribers").update(patch)
+        .eq("workspace_id", workspaceId).eq("id", current.id)
+        .is("latitude", null).is("longitude", null);
+      query = current.postal_code == null ? query.is("postal_code", null) : query.eq("postal_code", current.postal_code);
+      const { error } = await query;
+      if (error) logError(error, { route: "public.forms.submit.location", subscriberId: current.id });
+    }
   }
 
   if (Object.keys(updates).length > 0) {
     const { error: updateError } = await supabase
       .from("subscribers")
       .update(updates as TablesUpdate<"subscribers">)
-      .eq("id", current.id);
+      .eq("workspace_id", workspaceId).eq("id", current.id);
 
     if (updateError) {
       // The signup itself succeeded; enriching it is best effort.
