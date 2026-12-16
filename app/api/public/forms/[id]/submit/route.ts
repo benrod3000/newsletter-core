@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
-import { readFormIpContext } from "@/lib/form-ip-context";
+import { readFormIpContext, formIpSnapshot } from "@/lib/form-ip-context";
 import { resolveFormLocation } from "@/lib/form-location";
 import { rateLimit } from "@/lib/rate-limit";
 import { isDisposableEmail } from "@/lib/disposable-emails";
@@ -175,7 +175,7 @@ export async function POST(
   // Capture trusted edge context without an external IP lookup. Respect existing
   // forms that explicitly disabled collection; device coordinates remain optional.
   const ipContext = widget.collect_location ? readFormIpContext(req.headers) : null;
-  const { submission: submissionGeo, contact: contactGeo } = await resolveFormLocation(
+  const { submission: submissionGeo, contact: contactGeo, locationSource } = await resolveFormLocation(
     widget.collect_location, body, async () => ipContext?.location ?? null
   );
   const finalFirstName = body.first_name?.trim().slice(0, 80) || null;
@@ -249,6 +249,8 @@ export async function POST(
     email,
     message: finalMessage,
     ip_address: ipContext?.ipAddress ?? null,
+    ip_context: formIpSnapshot(ipContext),
+    location_source: locationSource,
     user_agent: userAgent,
     referrer: referrer,
     latitude: submissionGeo.latitude,

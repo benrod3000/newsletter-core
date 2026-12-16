@@ -34,3 +34,11 @@ export function readFormIpContext(headers: Headers) {
   };
   return { ipAddress, location, continent: continent && /^[A-Z]{2}$/.test(continent) ? continent : null };
 }
+
+/** Preserve network geography separately even when a visitor shares device coordinates.
+ * Do not duplicate raw IP or retain an empty geography object. */
+export function formIpSnapshot(context: ReturnType<typeof readFormIpContext> | null) {
+  if (!context?.ipAddress || !context.location) return null;
+  const snapshot = { ...context.location, continent: context.continent };
+  return Object.values(snapshot).some(value => value !== null) ? snapshot : null;
+}

@@ -41,6 +41,30 @@ jobs:
       - name: Exercise provider RPC against full migrated schema
         run: |
           docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < scripts/sql/test-atomic-provider-full-schema.sql
+      - name: Verify submission provenance migration
+        run: |
+          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          DO $check$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='widget_submissions' AND column_name='ip_context' AND data_type='jsonb' AND is_nullable='YES') THEN
+              RAISE EXCEPTION 'Missing nullable IP context';
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='widget_submissions' AND column_name='location_source' AND data_type='text' AND is_nullable='YES') THEN
+              RAISE EXCEPTION 'Missing nullable provenance';
+            END IF;
+            IF (SELECT count(*) FROM pg_constraint WHERE conrelid='public.widget_submissions'::regclass AND convalidated AND conname IN ('widget_submissions_ip_context_object', 'widget_submissions_location_source_allowed')) <> 2 THEN
+              RAISE EXCEPTION 'Missing validated submission constraints';
+            END IF;
+            IF NOT (SELECT relrowsecurity FROM pg_class WHERE oid='public.widget_submissions'::regclass) THEN
+              RAISE EXCEPTION 'Submission RLS disabled';
+            END IF;
+            IF has_column_privilege('authenticated', 'public.widget_submissions', 'ip_address', 'SELECT') OR has_column_privilege('authenticated', 'public.widget_submissions', 'ip_context', 'SELECT') OR has_table_privilege('authenticated', 'public.widget_submissions', 'INSERT') THEN
+              RAISE EXCEPTION 'Restricted submission fields or writes are accessible';
+            END IF;
+            IF NOT has_column_privilege('authenticated', 'public.widget_submissions', 'id', 'SELECT') OR NOT has_column_privilege('authenticated', 'public.widget_submissions', 'email', 'SELECT') OR NOT has_column_privilege('service_role', 'public.widget_submissions', 'ip_context', 'SELECT') THEN
+              RAISE EXCEPTION 'Required submission access is missing';
+            END IF;
+          END $check$;
+          SQL
       - name: Generate local database types
         run: supabase gen types typescript --local > /tmp/database.types.ts
       - uses: actions/upload-artifact@v4

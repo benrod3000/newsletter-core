@@ -8,6 +8,7 @@ describe("capture form location", () => {
     const lookup = vi.fn(async () => ipGeo);
     const result = await resolveFormLocation(false, { browser_latitude: 10, browser_longitude: 20, postal_code: "92024" }, lookup);
     expect(lookup).not.toHaveBeenCalled();
+    expect(result.locationSource).toBe("disabled");
     expect(result.submission).toEqual({ latitude: null, longitude: null, postal_code: null, country: null, region: null, city: null });
     expect(result.contact.postal_code).toBe("92024");
     expect(result.contact.latitude).toBeNull();
@@ -20,11 +21,13 @@ describe("capture form location", () => {
     expect(result.contact.city).toBeNull();
     expect(result.submission.postal_code).toBe("80301");
     expect(result.submission.latitude).toBe(40);
+    expect(result.locationSource).toBe("ip_estimate");
   });
 
   it("accepts a valid coordinate pair including zero without IP lookup", async () => {
     const lookup = vi.fn(async () => ipGeo);
     const result = await resolveFormLocation(true, { browser_latitude: 0, browser_longitude: 0 }, lookup);
+    expect(result.locationSource).toBe("browser_reported");
     expect(result.contact.latitude).toBe(0);
     expect(result.contact.longitude).toBe(0);
     expect(result.contact.postal_code).toBeNull();
@@ -41,5 +44,6 @@ describe("capture form location", () => {
     const result = await resolveFormLocation(true, { browser_latitude: 91, browser_longitude: 181 }, async () => null);
     expect(result.contact.latitude).toBeNull();
     expect(result.contact.longitude).toBeNull();
+    expect(result.locationSource).toBe("unavailable");
   });
 });

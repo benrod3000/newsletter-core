@@ -1231,7 +1231,9 @@ export type Database = {
           email: string
           id: string
           ip_address: string | null
+          ip_context: Json | null
           latitude: number | null
+          location_source: string | null
           longitude: number | null
           message: string | null
           postal_code: string | null
@@ -1246,7 +1248,9 @@ export type Database = {
           email: string
           id?: string
           ip_address?: string | null
+          ip_context?: Json | null
           latitude?: number | null
+          location_source?: string | null
           longitude?: number | null
           message?: string | null
           postal_code?: string | null
@@ -1261,7 +1265,9 @@ export type Database = {
           email?: string
           id?: string
           ip_address?: string | null
+          ip_context?: Json | null
           latitude?: number | null
+          location_source?: string | null
           longitude?: number | null
           message?: string | null
           postal_code?: string | null

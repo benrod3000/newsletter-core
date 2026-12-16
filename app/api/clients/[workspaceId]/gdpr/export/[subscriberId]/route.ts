@@ -3,6 +3,7 @@ import { NextResponse } from "next/server";
 import { withWorkspace } from "@/lib/with-workspace";
 import { isUuid } from "@/lib/route-params";
 import { logError } from "@/lib/logger";
+import { getSupabaseClient } from "@/lib/supabase";
 
 export const GET = withWorkspace<{ workspaceId: string; subscriberId: string }>(
   async ({ ctx, db, params }) => {
@@ -37,7 +38,7 @@ export const GET = withWorkspace<{ workspaceId: string; subscriberId: string }>(
 
     // Walk each category using its unique primary key. Never silently truncate.
     try {
-      const [events, tags, notes, memberships] = await Promise.all([
+      const [events, tags, notes, memberships, submissions] = await Promise.all([
         fetchAllRows((after, size) => {
           let q = db.from("campaign_events").select("*").eq("workspace_id", ctx.workspaceId).eq("subscriber_id", subscriberId).order("id").limit(size);
           if (after !== null) q = q.gt("id", String(after));
@@ -58,6 +59,13 @@ export const GET = withWorkspace<{ workspaceId: string; subscriberId: string }>(
           if (after !== null) q = q.gt("id", Number(after));
           return q;
         }, { hardCap: 10000 }),
+        // Raw submission data is restricted to the owner-authorized export.
+        // Service-role read must retain both explicit workspace and contact filters.
+        fetchAllRows((after, size) => {
+          let q = getSupabaseClient().from("widget_submissions").select("*").eq("workspace_id", ctx.workspaceId).eq("subscriber_id", subscriberId).order("id").limit(size);
+          if (after !== null) q = q.gt("id", String(after));
+          return q;
+        }, { hardCap: 10000 }),
       ]);
       const result = {
         exported_at: new Date().toISOString(),
@@ -65,6 +73,7 @@ export const GET = withWorkspace<{ workspaceId: string; subscriberId: string }>(
         campaigns: events.sort((a, b) => a.occurred_at.localeCompare(b.occurred_at)),
         tags: tags.map(({ tag, created_at }) => ({ tag, created_at })),
         notes,
+        capture_form_submissions: submissions,
         list_memberships: memberships.map(({ list_id }) => ({ list_id })),
         potentially_truncated: [],
       };
@@ -77,5 +86,6 @@ export const GET = withWorkspace<{ workspaceId: string; subscriberId: string }>(
       logError(error, { route: "clients.gdpr.export", workspaceId: ctx.workspaceId, subscriberId });
       return NextResponse.json({ error: "Export failed; no partial export returned" }, { status: 500 });
     }
-  }
+  },
+  { minRole: "owner" }
 );
