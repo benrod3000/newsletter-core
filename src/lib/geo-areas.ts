@@ -205,13 +205,14 @@ export async function fetchGeoClusters(
  * canonical campaign audience predicate; no email addresses leave the database.
  * The multi-area walk has a bounded cost and fails instead of truncating.
  */
-export async function countEmailRecipientsInAreas(workspaceId: string, areas: GeoArea[]): Promise<number> {
+export async function countEmailRecipientsInAreas(workspaceId: string, areas: GeoArea[], allowedIds?: ReadonlySet<string>): Promise<number> {
+  if (allowedIds?.size === 0) return 0;
   const db = getSupabaseClient();
   const args = (area: GeoArea) => ({
     p_workspace: workspaceId, p_audience: "confirmed", p_channel: "email",
     p_center_lat: area.lat, p_center_lng: area.lng, p_radius_km: area.radiusKm,
   });
-  if (areas.length === 1) {
+  if (areas.length === 1 && !allowedIds) {
     const { data, error } = await db.rpc("count_campaign_recipients", args(areas[0]));
     if (error || data == null || !Number.isSafeInteger(data) || data < 0) {
       throw new Error(error?.message ?? "Recipient count unavailable");
@@ -227,6 +228,6 @@ export async function countEmailRecipientsInAreas(workspaceId: string, areas: Ge
       const { data, error } = await query;
       return { data: data?.map(row => ({ id: row.subscriber_id })) ?? null, error };
     }, { hardCap: 50_000 });
-    return rows.map(row => row.id);
+    return rows.filter(row => !allowedIds || allowedIds.has(row.id)).map(row => row.id);
   });
 }
