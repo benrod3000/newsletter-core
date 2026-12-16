@@ -85,7 +85,7 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
     });
 
     return NextResponse.json(
-      { subscribers: filtered.slice(offset, offset + limit), total: filtered.length, limit, offset },
+      { subscribers: filtered.slice(offset, offset + limit), total: filtered.length, limit, offset, coordinate_source: source },
       { status: 200 }
     );
   }
@@ -127,7 +127,7 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
   }
 
   return NextResponse.json(
-    { subscribers: data || [], total: count ?? 0, limit, offset },
+    { subscribers: data || [], total: count ?? 0, limit, offset, coordinate_source: source },
     { status: 200 }
   );
 });
