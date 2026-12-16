@@ -12,3 +12,10 @@ COMMENT ON COLUMN public.widget_submissions.ip_context IS
   'Validated approximate network geography from hosting edge headers, not a verified residence. Null when disabled or unavailable.';
 COMMENT ON COLUMN public.widget_submissions.location_source IS
   'Source of submission location, independent of contact location. Null indicates a legacy record with unknown provenance.';
+
+-- Direct workspace-scoped clients need only activity/count columns. Detailed
+-- submission data is read through membership/role-checked server routes.
+-- Public form submission writes already use the service role.
+REVOKE SELECT, INSERT ON public.widget_submissions FROM authenticated;
+GRANT SELECT (id, widget_id, workspace_id, subscriber_id, email, created_at)
+  ON public.widget_submissions TO authenticated;
