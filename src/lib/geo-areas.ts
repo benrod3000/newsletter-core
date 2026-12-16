@@ -43,34 +43,40 @@ const MAX_AREAS = 25;
  * filter" rather than "an area matching nothing".
  */
 export function parseGeoAreas(params: URLSearchParams): GeoArea[] {
-  const raw = params.get("areas");
-
-  if (raw) {
-    const areas: GeoArea[] = [];
-    for (const chunk of raw.split(";")) {
-      if (!chunk.trim()) continue;
-      const [lat, lng, miles] = chunk.split(",").map((v) => parseFloat(v));
-      // A malformed area is skipped rather than defaulted. Silently querying
-      // (0, 0) or a 10-mile fallback would return a confidently wrong set.
-      if (!Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-      if (Math.abs(lat) > 90 || Math.abs(lng) > 180) continue;
-      const radiusMiles = Number.isFinite(miles) && miles > 0 ? miles : 10;
-      areas.push({ lat, lng, radiusKm: radiusMiles * MILES_TO_KM });
-      if (areas.length >= MAX_AREAS) break;
+  const invalid = (): never => { throw new Error("Invalid geographic selection. Check all coordinates and radii."); };
+  const numeric = (raw: string | null | undefined): number => {
+    if (raw == null || !/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(raw.trim())) return NaN;
+    return Number(raw);
+  };
+  const area = (latitude: string | null, longitude: string | null, radius: string | null): GeoArea => {
+    const lat = numeric(latitude);
+    const lng = numeric(longitude);
+    // Retain the legacy default only when a radius was genuinely omitted.
+    const miles = radius === null ? 10 : numeric(radius);
+    if (!Number.isFinite(lat) || Math.abs(lat) > 90 ||
+        !Number.isFinite(lng) || Math.abs(lng) > 180 ||
+        !Number.isFinite(miles) || miles <= 0 || miles > 12500) {
+      return invalid();
     }
-    return areas;
+    return { lat, lng, radiusKm: miles * MILES_TO_KM };
+  };
+
+  const names = ["areas", "near_lat", "near_lng", "radius"];
+  if (names.some(name => params.getAll(name).length > 1)) return invalid();
+  if (params.has("areas")) {
+    if (names.slice(1).some(name => params.has(name))) return invalid();
+    const chunks = (params.get("areas") ?? "").split(";");
+    if (chunks.length > MAX_AREAS) return invalid();
+    return chunks.map(chunk => {
+      const parts = chunk.split(",");
+      if (parts.length !== 2 && parts.length !== 3) return invalid();
+      return area(parts[0], parts[1], parts[2] ?? null);
+    });
   }
-
-  const nearLat = params.get("near_lat");
-  const nearLng = params.get("near_lng");
-  if (!nearLat || !nearLng) return [];
-
-  const lat = parseFloat(nearLat);
-  const lng = parseFloat(nearLng);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return [];
-
-  const miles = parseFloat(params.get("radius") || "10");
-  return [{ lat, lng, radiusKm: (Number.isFinite(miles) && miles > 0 ? miles : 10) * MILES_TO_KM }];
+  if (names.slice(1).some(name => params.has(name))) {
+    return [area(params.get("near_lat"), params.get("near_lng"), params.get("radius"))];
+  }
+  return [];
 }
 
 /**
