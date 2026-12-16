@@ -43,7 +43,12 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
    * unit changes: campaigns.geo_filter and enqueue_campaign_recipients are both
    * km, so filtering a list and sending to the same shape must agree.
    */
-  const areas = parseGeoAreas(url.searchParams);
+  let areas: ReturnType<typeof parseGeoAreas>;
+  try {
+    areas = parseGeoAreas(url.searchParams);
+  } catch {
+    return NextResponse.json({ error: "Invalid geographic selection. Check all coordinates and radii." }, { status: 400 });
+  }
 
   if (areas.length > 0) {
     let rows;
