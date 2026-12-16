@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { withWorkspace } from "@/lib/with-workspace";
 import { isUuid } from "@/lib/route-params";
 import { logError } from "@/lib/logger";
+import { getSupabaseClient } from "@/lib/supabase";
 
 const headers = { "Cache-Control": "private, no-store" };
 const LIMIT = 10;
@@ -26,7 +27,10 @@ export const GET = withWorkspace<{ workspaceId: string; id: string }>(
     const columns = ctx.role === "owner"
       ? "id,widget_id,created_at,location_source,latitude,longitude,postal_code,ip_context,ip_address"
       : "id,widget_id,created_at,location_source,latitude,longitude,postal_code,ip_context";
-    const { data, error } = await db.from("widget_submissions")
+    // Detailed columns are restricted at the database layer. This privileged
+    // read follows current membership, role and contact-ownership checks above;
+    // both workspace and subscriber filters are mandatory.
+    const { data, error } = await getSupabaseClient().from("widget_submissions")
       .select(columns).eq("workspace_id", ctx.workspaceId).eq("subscriber_id", id)
       .order("created_at", { ascending: false, nullsFirst: false })
       .order("id", { ascending: false }).limit(LIMIT + 1);
