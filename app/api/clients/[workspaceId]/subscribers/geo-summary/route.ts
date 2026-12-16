@@ -1,7 +1,9 @@
 import { NextResponse } from "next/server";
 import { withWorkspace } from "@/lib/with-workspace";
 import { logError } from "@/lib/logger";
-import { parseGeoAreas, countSubscribersInAreas, countEmailRecipientsInAreas, fetchGeoClusters } from "@/lib/geo-areas";
+import { parseGeoAreas, countSubscribersInAreas, countEmailRecipientsInAreas, fetchGeoClusters, fetchSubscribersInAreas } from "@/lib/geo-areas";
+
+import { parseCoordinateFilter, matchesCoordinateFilter } from "@/lib/contact-coordinate-filter";
 
 /**
  * GET /api/clients/[workspaceId]/subscribers/geo-summary
@@ -26,6 +28,8 @@ import { parseGeoAreas, countSubscribersInAreas, countEmailRecipientsInAreas, fe
  */
 export const GET = withWorkspace(async ({ req, ctx, db }) => {
   const url = new URL(req.url);
+  let source: ReturnType<typeof parseCoordinateFilter>;
+  try { source = parseCoordinateFilter(url.searchParams); } catch { return NextResponse.json({ error: "Invalid location source" }, { status: 400 }); }
   let areas: ReturnType<typeof parseGeoAreas>;
   try {
     areas = parseGeoAreas(url.searchParams);
@@ -42,10 +46,15 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
      * needs them on the same paint, and two round trips from a debounced slider
      * is twice the chance of the count and the map disagreeing on screen.
      */
+    // Use one deduplicated source-matched set for the count and canonical
+    // email eligibility. The background clusters/coverage remain workspace-wide.
+    const matchedIds = source !== "all" && areas.length > 0
+      ? new Set((await fetchSubscribersInAreas(ctx.workspaceId, areas)).filter(row => matchesCoordinateFilter(row, source)).map(row => row.id))
+      : undefined;
     const [clusters, inRange, emailEligibleInRange, coverage] = await Promise.all([
       fetchGeoClusters(ctx.workspaceId, { precision }),
-      areas.length > 0 ? countSubscribersInAreas(ctx.workspaceId, areas) : Promise.resolve(null),
-      areas.length > 0 ? countEmailRecipientsInAreas(ctx.workspaceId, areas).catch(err => {
+      matchedIds ? Promise.resolve(matchedIds.size) : areas.length > 0 ? countSubscribersInAreas(ctx.workspaceId, areas) : Promise.resolve(null),
+      areas.length > 0 ? countEmailRecipientsInAreas(ctx.workspaceId, areas, matchedIds).catch(err => {
         logError(err, { route: "clients.subscribers.geo-summary.eligibility", workspaceId: ctx.workspaceId });
         return null;
       }) : Promise.resolve(null),
@@ -62,7 +71,7 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
 
     const plotted = clusters.reduce((sum, c) => sum + (c.total ?? 0), 0);
 
-    return NextResponse.json({ clusters, plotted, inRange, emailEligibleInRange, coverage }, { status: 200 });
+    return NextResponse.json({ clusters, plotted, inRange, emailEligibleInRange, coverage, coordinate_source: source }, { status: 200 });
   } catch (err) {
     logError(err, {
       route: "clients.subscribers.geo-summary",

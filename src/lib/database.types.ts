@@ -1039,6 +1039,7 @@ export type Database = {
           consent_text: string | null
           consent_version: string | null
           consented_at: string | null
+          coordinate_source: string | null
           country: string | null
           created_at: string
           date_of_birth: string | null
@@ -1082,6 +1083,7 @@ export type Database = {
           consent_text?: string | null
           consent_version?: string | null
           consented_at?: string | null
+          coordinate_source?: string | null
           country?: string | null
           created_at?: string
           date_of_birth?: string | null
@@ -1125,6 +1127,7 @@ export type Database = {
           consent_text?: string | null
           consent_version?: string | null
           consented_at?: string | null
+          coordinate_source?: string | null
           country?: string | null
           created_at?: string
           date_of_birth?: string | null

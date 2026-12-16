@@ -5,6 +5,7 @@ import { logError } from "@/lib/logger";
 import { logAudit, extractRequestMeta, AUDIT_ACTIONS } from "@/lib/audit-log";
 import { quoteFilterValue } from "@/lib/postgrest";
 import { parseGeoAreas, fetchSubscribersInAreas } from "@/lib/geo-areas";
+import { parseCoordinateFilter, matchesCoordinateFilter, applyCoordinateFilter } from "@/lib/contact-coordinate-filter";
 import { toE164 } from "@/lib/phone";
 
 /** Subscriber ids are uuid primary keys (migration 001). */
@@ -43,6 +44,8 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
    * unit changes: campaigns.geo_filter and enqueue_campaign_recipients are both
    * km, so filtering a list and sending to the same shape must agree.
    */
+  let source: ReturnType<typeof parseCoordinateFilter>;
+  try { source = parseCoordinateFilter(url.searchParams); } catch { return NextResponse.json({ error: "Invalid location source" }, { status: 400 }); }
   let areas: ReturnType<typeof parseGeoAreas>;
   try {
     areas = parseGeoAreas(url.searchParams);
@@ -66,6 +69,7 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
     const joinedBefore = url.searchParams.get("joined_before");
 
     const filtered = rows.filter((s) => {
+      if (!matchesCoordinateFilter(s, source)) return false;
       if (status === "confirmed" && (!s.confirmed || s.suppressed)) return false;
       if (status === "pending" && (s.confirmed || s.suppressed)) return false;
       if (status === "unsubscribed" && (!s.suppressed || s.suppressed_reason !== "unsubscribe")) return false;
@@ -81,7 +85,7 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
     });
 
     return NextResponse.json(
-      { subscribers: filtered.slice(offset, offset + limit), total: filtered.length, limit, offset },
+      { subscribers: filtered.slice(offset, offset + limit), total: filtered.length, limit, offset, coordinate_source: source },
       { status: 200 }
     );
   }
@@ -91,6 +95,7 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
     .select("*", { count: "exact" })
     .eq("workspace_id", ctx.workspaceId);
 
+  query = applyCoordinateFilter(query, source);
   if (status === "confirmed") query = query.eq("confirmed", true).eq("suppressed", false);
   else if (status === "pending") query = query.eq("confirmed", false).eq("suppressed", false);
   else if (status === "unsubscribed") query = query.eq("suppressed", true).eq("suppressed_reason", "unsubscribe");
@@ -122,7 +127,7 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
   }
 
   return NextResponse.json(
-    { subscribers: data || [], total: count ?? 0, limit, offset },
+    { subscribers: data || [], total: count ?? 0, limit, offset, coordinate_source: source },
     { status: 200 }
   );
 });
