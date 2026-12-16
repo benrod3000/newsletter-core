@@ -322,6 +322,9 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
   return new NextResponse(csv, {
     headers: {
       "Content-Type": "text/csv",
+      "X-Velo-Coordinate-Source": source,
+      "Access-Control-Expose-Headers": "X-Velo-Coordinate-Source",
+      "Cache-Control": "private, no-store",
       "Content-Disposition": `attachment; filename=subscribers-${ctx.workspaceId}.csv`,
     },
   });
