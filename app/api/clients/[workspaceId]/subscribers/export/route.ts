@@ -6,6 +6,7 @@ import { logAudit, extractRequestMeta, AUDIT_ACTIONS } from "@/lib/audit-log";
 import type { Tables } from "@/lib/database.types";
 import { quoteFilterValue } from "@/lib/postgrest";
 import { parseGeoAreas, fetchSubscribersInAreas } from "@/lib/geo-areas";
+import { parseCoordinateFilter, matchesCoordinateFilter, applyCoordinateFilter } from "@/lib/contact-coordinate-filter";
 
 const COLUMNS = [
   "email", "first_name", "last_name", "phone_number", "date_of_birth",
@@ -116,6 +117,8 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
     | "confirmed" | "suppressed" | "suppressed_reason" | "created_at"
   >;
 
+  let source: ReturnType<typeof parseCoordinateFilter>;
+  try { source = parseCoordinateFilter(params); } catch { return NextResponse.json({ error: "Invalid location source" }, { status: 400 }); }
   let areas: ReturnType<typeof parseGeoAreas>;
   try {
     areas = parseGeoAreas(params);
@@ -167,6 +170,7 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
             .order("id", { ascending: true })
             .limit(pageSize);
 
+          q = applyCoordinateFilter(q, source, "subscriber");
           if (ids) q = q.in("subscriber_id", ids);
           if (status === "confirmed") q = q.eq("subscribers.confirmed", true);
           else if (status === "pending") q = q.eq("subscribers.confirmed", false);
@@ -232,6 +236,7 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
 
       const needle = search?.toLowerCase().trim();
       subscribers = rows.filter((s) => {
+        if (!matchesCoordinateFilter(s, source)) return false;
         if (memberIds && !memberIds.has(s.id)) return false;
         if (ids && !ids.includes(s.id)) return false;
         if (status === "confirmed" && !s.confirmed) return false;
@@ -255,6 +260,7 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
           .order("id", { ascending: true })
           .limit(pageSize);
 
+        q = applyCoordinateFilter(q, source);
         if (ids) q = q.in("id", ids);
         if (status === "confirmed") q = q.eq("confirmed", true);
         else if (status === "pending") q = q.eq("confirmed", false);
