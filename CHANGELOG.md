@@ -6,7 +6,7 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ### Pending verification and rollout
 
-- Prepared nullable source attribution for saved contact coordinate pairs. Capture Forms label new server-written IP estimates and visitor-reported pairs; existing points remain unknown. Coordinate changes invalidate stale labels, and location enrichment uses conditional writes to avoid overwriting concurrent edits. Requires migration, fresh schema CI, type regeneration and security verification. Geographic source filtering is not yet enabled.
+- Prepared nullable source attribution for saved contact coordinate pairs. Capture Forms label new server-written IP estimates and visitor-reported pairs; existing points remain unknown. Coordinate changes invalidate stale labels, and location enrichment uses conditional writes to avoid overwriting concurrent edits. Requires migration, fresh schema CI, type regeneration and security verification. Adds strict source filtering for Contacts, saved-filter queries, CSV and radius summary counts; filtered email eligibility intersects canonical campaign audience IDs with the matched set. Background clusters and coordinate coverage stay workspace-wide. No new sending path.
 
 - Invalid, incomplete, duplicate or excessive radius selections now fail closed with HTTP 400 in Contacts, CSV export and geographic summary instead of falling back to an unfiltered audience or silently dropping circles. Valid legacy single-area queries and omitted-radius defaults remain supported. No migration or campaign dispatch changes.
 
