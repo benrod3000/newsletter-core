@@ -55,17 +55,24 @@ describe("parseGeoAreas", () => {
     expect(byNear.radiusKm).toBeCloseTo(16.09344, 4);
   });
 
-  it("skips a malformed area instead of defaulting its coordinates", () => {
-    // (0, 0) is in the Atlantic. Querying it silently would return a confidently
-    // empty set rather than an error.
-    const areas = parseGeoAreas(q("areas=notalat,-117,10;33.037,-117.292,50"));
-    expect(areas).toHaveLength(1);
-    expect(areas[0].lat).toBeCloseTo(33.037);
+  it.each([
+    "areas=notalat,-117,10;33.037,-117.292,50",
+    "areas=91,-117,10", "areas=33,-181,10", "areas=",
+    "areas=33,-117,0", "areas=33,-117,invalid", "areas=33x,-117,10",
+    "areas=33,-117,10;", "areas=33,-117,10,5",
+    "near_lat=33", "near_lat=91&near_lng=-117",
+    "near_lat=33&near_lng=-117&radius=-1", "radius=10",
+    "areas=33,-117,10&near_lat=33&near_lng=-117",
+    "near_lat=33&near_lat=34&near_lng=-117",
+  ])("rejects invalid or ambiguous input: %s", (input) => {
+    expect(() => parseGeoAreas(q(input))).toThrow("Invalid geographic selection");
   });
 
-  it("rejects out-of-range coordinates", () => {
-    expect(parseGeoAreas(q("areas=91,-117,10"))).toHaveLength(0);
-    expect(parseGeoAreas(q("areas=33,-181,10"))).toHaveLength(0);
+  it("accepts valid zero coordinates", () => {
+    const [area] = parseGeoAreas(q("areas=0,0,10"));
+    expect(area.lat).toBe(0);
+    expect(area.lng).toBe(0);
+    expect(area.radiusKm).toBeCloseTo(16.09344);
   });
 
   it("returns nothing when no geo filter is present", () => {
@@ -74,9 +81,9 @@ describe("parseGeoAreas", () => {
     expect(parseGeoAreas(q("status=confirmed&limit=50"))).toEqual([]);
   });
 
-  it("caps the number of areas", () => {
+  it("rejects excessive areas instead of silently discarding them", () => {
     const many = Array.from({ length: 40 }, (_, i) => `33.${i},-117,10`).join(";");
-    expect(parseGeoAreas(q(`areas=${many}`)).length).toBeLessThanOrEqual(25);
+    expect(() => parseGeoAreas(q(`areas=${many}`))).toThrow("Invalid geographic selection");
   });
 });
 
