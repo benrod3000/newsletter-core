@@ -2,6 +2,12 @@
 
 The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
 
+## December 17, 2026
+
+### Pending verification and rollout
+
+- Add optional exact-origin CORS support for one explicitly configured Veloce preview host (`VELOCE_PREVIEW_ORIGIN`). Only non-admin API paths accept this additional origin; existing origin behavior, authentication, rate limits and workspace permission checks are unchanged. No wildcard preview hosts or database changes. Disabled when unset or invalid. Requires CI, explicit production environment configuration and browser preflight verification before authenticated preview testing.
+
 ## December 16, 2026
 
 ### Pending verification and rollout
