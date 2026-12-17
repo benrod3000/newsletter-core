@@ -6,6 +6,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ### Pending verification and rollout
 
+- Accuracy-first Smart Tags: retire automatic persistent classifications and the nightly workspace scan. Existing manual and legacy tags are preserved without claiming provenance. Contact notes response adds current, consent-gated 45-day recorded open/click evidence, computed only when requested using exact counts; missing evidence remains unavailable, and zero events do not imply disinterest. Notes/tag read failures return errors. Legacy run endpoint refuses writes, cron endpoint is inert. No schema migration, data deletion, external enrichment or new scheduled job. Coordinate frontend PR #58 and validate CI before release.
+
 - Audit AUD-01/03/04: Contacts and all CSV export query paths share the same strict status predicates, including suppressed/unsubscribed and health filters. Embedded membership predicates target the selected relation alias. Unknown/repeated statuses fail closed. Contact paging adds a unique tie-breaker and refuses missing or inconsistent exact counts. No migration; requires CI and release verification.
 
 - Audit SEND-01/02: scheduled broadcasts conditionally claim the selected workspace, revision and due time, dispatch only the claimed content and propagate the same durable attempt ID into the queue. Stale recovery no longer resets missing or mismatched delivery identity to draft; uncertain claims require operational reconciliation. Scheduled outcome persistence failures are reported rather than silently ignored. No database migration or scheduler cadence change. Requires CI and deployment verification; no live email test.
