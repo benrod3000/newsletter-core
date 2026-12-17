@@ -2,17 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { signAdminHeaders } from "@/lib/admin-context";
 import { isCronPath } from "@/lib/cron-paths";
 
-const ALLOWED_ORIGINS = [
-  "https://newsletter.brod3000.com",
-  "http://localhost:5173",
-  "http://localhost:4173",
-  "https://newsletter-core.vercel.app",
-];
+import { corsOrigin } from "@/lib/cors-origin";
 
 function getCorsOrigin(request: NextRequest): string {
-  const origin = request.headers.get("origin");
-  if (origin && ALLOWED_ORIGINS.includes(origin)) return origin;
-  return "https://newsletter.brod3000.com";
+  return corsOrigin(request.headers.get("origin"), request.nextUrl.pathname, process.env.VELOCE_PREVIEW_ORIGIN);
 }
 
 function unauthorizedResponse() {
