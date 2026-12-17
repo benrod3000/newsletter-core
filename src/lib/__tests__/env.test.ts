@@ -13,58 +13,13 @@ const REQUIRED = [
   "SUPABASE_JWT_SECRET", "JWT_SECRET", "ADMIN_HMAC_SECRET", "CRON_SECRET",
 ];
 
-describe("Redis credential detection", () => {
-  let warn: ReturnType<typeof vi.spyOn>;
-  const saved = { ...process.env };
-
-  beforeEach(() => {
-    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    for (const k of REQUIRED) process.env[k] = "x";
-    delete process.env.KV_REST_API_URL;
-    delete process.env.KV_REST_API_TOKEN;
-    delete process.env.UPSTASH_REDIS_REST_URL;
-    delete process.env.UPSTASH_REDIS_REST_TOKEN;
-  });
-
-  afterEach(() => {
-    warn.mockRestore();
-    process.env = { ...saved };
-  });
-
-  const warnings = () => warn.mock.calls.map((c) => String(c[0])).filter((m) => m.includes("[env]"));
-
-  /**
-   * Only the Redis warnings. These assertions counted every [env] warning, so
-   * adding an unrelated one elsewhere in RECOMMENDED broke four tests that have
-   * nothing to do with it. Filtering keeps them about Redis.
-   */
-  const redisWarnings = () => warnings().filter((m) => m.includes("REDIS"));
-
-  it("warns when neither prefix is set", () => {
-    assertRequiredEnv();
-    expect(redisWarnings()).toHaveLength(2);
-    expect(redisWarnings()[0]).toContain("KV_REST_API_URL / UPSTASH_REDIS_REST_URL");
-  });
-
-  it("is satisfied by the Vercel integration's KV_ names", () => {
-    process.env.KV_REST_API_URL = "https://x.upstash.io";
-    process.env.KV_REST_API_TOKEN = "t";
-    assertRequiredEnv();
-    expect(redisWarnings()).toHaveLength(0);
-  });
-
-  it("is still satisfied by the original UPSTASH_ names", () => {
-    process.env.UPSTASH_REDIS_REST_URL = "https://x.upstash.io";
-    process.env.UPSTASH_REDIS_REST_TOKEN = "t";
-    assertRequiredEnv();
-    expect(redisWarnings()).toHaveLength(0);
-  });
-
-  it("warns about only the half that is missing", () => {
-    process.env.KV_REST_API_URL = "https://x.upstash.io";
-    assertRequiredEnv();
-    expect(redisWarnings()).toHaveLength(1);
-    expect(warnings()[0]).toContain("TOKEN");
+describe("database limiter configuration",()=>{
+  it("does not require Redis credentials",()=>{
+    const warn=vi.spyOn(console,"warn").mockImplementation(()=>{});
+    for(const key of REQUIRED)vi.stubEnv(key,"ci");
+    for(const key of ["KV_REST_API_URL","KV_REST_API_TOKEN","UPSTASH_REDIS_REST_URL","UPSTASH_REDIS_REST_TOKEN"])vi.stubEnv(key,undefined);
+    try{assertRequiredEnv();expect(warn.mock.calls.some(c=>String(c[0]).includes("REDIS"))).toBe(false)}
+    finally{warn.mockRestore();vi.unstubAllEnvs()}
   });
 });
 
@@ -79,7 +34,7 @@ describe("resolveRedisCredentials", () => {
   });
   afterEach(() => { process.env = { ...saved }; });
 
-  it("returns nothing when unconfigured, so the limiter stays inactive", () => {
+  it("returns nothing when unconfigured", () => {
     expect(resolveRedisCredentials()).toEqual({ url: undefined, token: undefined });
   });
 

@@ -66,8 +66,6 @@ const TRANSACTIONAL_KEY_VARS = ["RESEND_API_KEY", "SENDGRID_API_KEY"] as const;
 const TRANSACTIONAL_FROM_VARS = ["TRANSACTIONAL_FROM_EMAIL", "SENDGRID_FROM_EMAIL"] as const;
 
 const RECOMMENDED: readonly (readonly [readonly string[], string])[] = [
-  [REDIS_URL_VARS, "Rate limiting is inactive without a Redis REST URL."],
-  [REDIS_TOKEN_VARS, "Rate limiting is inactive without a Redis REST token."],
   [
     TRANSACTIONAL_KEY_VARS,
     "Password reset and signup emails cannot be sent without a platform email API key.",

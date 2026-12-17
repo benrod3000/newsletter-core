@@ -1028,6 +1028,12 @@ export type Database = {
           },
         ]
       }
+      rate_limit_buckets: {
+        Row: { bucket_key: string; tokens: number; updated_at: string; expires_at: string }
+        Insert: { bucket_key: string; tokens: number; updated_at: string; expires_at: string }
+        Update: { bucket_key?: string; tokens?: number; updated_at?: string; expires_at?: string }
+        Relationships: []
+      }
       subscribers: {
         Row: {
           city: string | null
@@ -1545,6 +1551,10 @@ export type Database = {
           user_id: string
           username: string
         }[]
+      }
+      consume_rate_limit: {
+        Args: { p_capacity: number; p_key: string; p_refill: number }
+        Returns: Json
       }
       campaign_audience: {
         Args: {
