@@ -1,115 +1,38 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-
-const evalMock = vi.fn();
-
-vi.mock("@upstash/redis", () => ({
-  Redis: class {
-    eval = evalMock;
-  },
-}));
-
-// The module builds its Redis client at import time, so env must be set first.
-beforeEach(() => {
-  vi.resetModules();
-  evalMock.mockReset();
-  vi.stubEnv("KV_REST_API_URL", undefined);
-  vi.stubEnv("KV_REST_API_TOKEN", undefined);
-  vi.stubEnv("UPSTASH_REDIS_REST_URL", "https://example.upstash.io");
-  vi.stubEnv("UPSTASH_REDIS_REST_TOKEN", "token");
-});
-
-afterEach(() => {
-  vi.unstubAllEnvs();
-});
-
-describe("rateLimit - Lua reply parsing", () => {
-  it("allows a request when the script returns allowed=1", async () => {
-    // Redis returns a Lua table as an ARRAY: [allowed, retryAfter, remaining, max]
-    evalMock.mockResolvedValue([1, 0, 4, 5]);
-    const { rateLimit } = await import("../rate-limit");
-
-    const result = await rateLimit("ip", 5, 5 / 60);
-
-    expect(result.allowed).toBe(true);
-    expect(result.remaining).toBe(4);
-    expect(result.limit).toBe(5);
-    expect(result.retryAfter).toBeUndefined();
+import {describe,it,expect,vi,beforeEach,afterEach} from "vitest";
+import {rateLimit} from "../rate-limit";
+const {rpcMock}=vi.hoisted(()=>({rpcMock:vi.fn()}));
+vi.mock("../supabase",()=>({getSupabaseClient:()=>({rpc:rpcMock})}));
+vi.mock("../logger",()=>({logError:vi.fn()}));
+beforeEach(()=>{rpcMock.mockReset();vi.stubEnv("JWT_SECRET","ci-only-key")});
+afterEach(()=>vi.unstubAllEnvs());
+describe("database rate limiter",()=>{
+  it("honors server result and hashes the subject",async()=>{
+    rpcMock.mockResolvedValue({data:{allowed:true,retryAfter:0,remaining:4,limit:5},error:null});
+    expect(await rateLimit("login:192.0.2.1",5,5/60,"closed")).toEqual({allowed:true,remaining:4,limit:5});
+    const args=rpcMock.mock.calls[0][1];
+    expect(args).toMatchObject({p_capacity:5,p_refill:5/60});
+    expect(args.p_key).toMatch(/^[a-f0-9]{64}$/);
+    expect(JSON.stringify(args)).not.toContain("192.0.2.1");
+    await rateLimit("login:192.0.2.1",5,5/60,"closed");
+    expect(rpcMock.mock.calls[1][1].p_key).toBe(args.p_key);
+    await rateLimit("reset:192.0.2.1",5,5/60,"closed");
+    expect(rpcMock.mock.calls[2][1].p_key).not.toBe(args.p_key);
   });
-
-  it("blocks a request when the script returns allowed=0", async () => {
-    evalMock.mockResolvedValue([0, 12, 0, 5]);
-    const { rateLimit } = await import("../rate-limit");
-
-    const result = await rateLimit("ip", 5, 5 / 60);
-
-    expect(result.allowed).toBe(false);
-    expect(result.retryAfter).toBe(12);
-    expect(result.remaining).toBe(0);
+  it("returns the retry interval on exhaustion",async()=>{
+    rpcMock.mockResolvedValue({data:{allowed:false,retryAfter:12,remaining:0,limit:5},error:null});
+    expect(await rateLimit("login:example",5,5/60,"closed")).toEqual({allowed:false,retryAfter:12,remaining:0,limit:5});
   });
-
-  it("does not treat the array reply as an object", async () => {
-    // Regression: the old code cast the array to {allowed,...} and read
-    // `.allowed`, which is undefined - so `=== 1` was false for every reply
-    // and legitimate requests were reported as rate-limited.
-    evalMock.mockResolvedValue([1, 0, 99, 100]);
-    const { rateLimit } = await import("../rate-limit");
-
-    const result = await rateLimit("ip", 100, 100);
-
-    expect(result.allowed).toBe(true);
-    expect(result.remaining).toBe(99);
+  it("fails closed for errors, malformed replies and missing configuration",async()=>{
+    rpcMock.mockResolvedValueOnce({data:null,error:{message:"unavailable"}})
+      .mockResolvedValueOnce({data:{allowed:true,remaining:5,limit:10,retryAfter:0},error:null});
+    expect((await rateLimit("login",5,5/60,"closed")).allowed).toBe(false);
+    expect((await rateLimit("login",5,5/60,"closed")).allowed).toBe(false);
+    vi.stubEnv("JWT_SECRET",undefined);
+    expect((await rateLimit("login",5,5/60,"closed")).allowed).toBe(false);
+    expect(rpcMock).toHaveBeenCalledTimes(2);
   });
-
-  it("falls back when the reply shape is unexpected", async () => {
-    evalMock.mockResolvedValue({ allowed: 1 });
-    const { rateLimit } = await import("../rate-limit");
-
-    const result = await rateLimit("ip", 5, 5 / 60, "closed");
-
-    expect(result.allowed).toBe(false);
-  });
-});
-
-describe("rateLimit - failure modes", () => {
-  it("allows through on Redis error when failing open", async () => {
-    evalMock.mockRejectedValue(new Error("connection refused"));
-    const { rateLimit } = await import("../rate-limit");
-
-    const result = await rateLimit("ip", 100, 100, "open");
-
-    expect(result.allowed).toBe(true);
-  });
-
-  it("rejects on Redis error when failing closed", async () => {
-    evalMock.mockRejectedValue(new Error("connection refused"));
-    const { rateLimit } = await import("../rate-limit");
-
-    const result = await rateLimit("ip", 5, 5 / 60, "closed");
-
-    // An auth endpoint must not lose its brute-force ceiling during an outage.
-    expect(result.allowed).toBe(false);
-    expect(result.retryAfter).toBe(5);
-  });
-
-  it("defaults to failing open", async () => {
-    evalMock.mockRejectedValue(new Error("boom"));
-    const { rateLimit } = await import("../rate-limit");
-
-    expect((await rateLimit("ip", 5, 1)).allowed).toBe(true);
-  });
-});
-
-describe("rateLimit - Redis not configured", () => {
-  it("allows traffic even on fail-closed routes", async () => {
-    vi.resetModules();
-    delete process.env.UPSTASH_REDIS_REST_URL;
-    delete process.env.UPSTASH_REDIS_REST_TOKEN;
-
-    const { rateLimit } = await import("../rate-limit");
-    const result = await rateLimit("ip", 5, 5 / 60, "closed");
-
-    // An absent limiter is a deployment state, not an outage. Failing closed
-    // here would reject every login on a deploy with no Upstash credentials.
-    expect(result.allowed).toBe(true);
+  it("preserves explicit fail-open behavior for tracking",async()=>{
+    rpcMock.mockRejectedValue(new Error("unavailable"));
+    expect((await rateLimit("track",100,100,"open")).allowed).toBe(true);
   });
 });

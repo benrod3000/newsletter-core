@@ -1,6 +1,6 @@
 /**
  * Rate limit middleware helper.
- * Standardized wrapper around the Redis rate limiter.
+ * Standardized wrapper around the shared rate limiter.
  *
  * Usage in any route handler:
  *   const rl = await applyRateLimit(req, { max: 10, windowSec: 60 });

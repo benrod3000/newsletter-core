@@ -23,7 +23,7 @@ export async function OPTIONS() {
 
 export async function POST(req: NextRequest) {
   // Rate limit: 5 attempts per minute per IP.
-  // Fails closed: if Redis is down, reject rather than remove the brute-force
+  // Fails closed: if the shared limiter is down, reject rather than remove the brute-force
   // ceiling on the login endpoint.
   const { ip, ua } = extractRequestMeta(req);
   const rl = await rateLimit(`login:${ip}`, 5, 5 / 60, "closed");

@@ -6,6 +6,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ### Pending verification and rollout
 
+- Production authentication requests encountered an unavailable Upstash endpoint. Prepared a server-only database token bucket with atomic per-key consumption, HMAC-pseudonymous keys, indexed bounded expiry cleanup, explicit service-role-only grants and fail-closed behavior for authentication even with missing configuration. Existing thresholds and tracking failure policy retained. Requires fresh full-schema CI, tracked migration, type regeneration, security and production verification. Do not remove the existing limiter configuration as a workaround.
+
 - Geographic audience comparison provides per-area matched and confirmed email-eligible counts, distinct union counts and overlap for up to five areas. Reuses existing geographic and campaign audience RPCs, projects only IDs and location evidence, honors the selected location source, caps combined scanned rows at 50,000, returns no contact IDs, and refuses partial results. Read-only preview; concurrent changes can affect results. No migration or provider cost.
 
 ### Verified production releases
