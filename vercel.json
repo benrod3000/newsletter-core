@@ -16,20 +16,8 @@
       "schedule": "0 3 * * *"
     },
     {
-      "path": "/api/admin/automations/confirm-remind/run",
-      "schedule": "0 6 * * *"
-    },
-    {
-      "path": "/api/admin/automations/auto-clean/run",
-      "schedule": "0 2 * * *"
-    },
-    {
       "path": "/api/admin/campaigns/recover",
       "schedule": "0 1 * * *"
-    },
-    {
-      "path": "/api/admin/automations/process",
-      "schedule": "0 5 * * *"
     }
   ],
   "headers": [

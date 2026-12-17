@@ -27,9 +27,6 @@ export const CRON_PATHS = [
   "/api/admin/campaigns/process",
   "/api/admin/campaigns/recover",
   "/api/admin/health-scores/recalculate",
-  "/api/admin/automations/process",
-  "/api/admin/automations/confirm-remind/run",
-  "/api/admin/automations/auto-clean/run",
 ] as const;
 
 export function isCronPath(pathname: string): boolean {

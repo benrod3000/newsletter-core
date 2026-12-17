@@ -404,6 +404,8 @@ export async function GET() {
                     properties: {
                       automations: { type: "array" },
                       total: { type: "integer" },
+                      execution_status: { type: "string", enum: ["paused"] },
+                      creation_available: { type: "boolean", enum: [false] },
                     },
                   },
                 },
@@ -412,105 +414,19 @@ export async function GET() {
           },
         },
         post: {
-          summary: "Create automation trigger",
+          summary: "Custom automation creation paused",
           security: [{ BearerAuth: [] }],
-          parameters: [
-            {
-              name: "workspaceId",
-              in: "path",
-              required: true,
-              schema: { type: "string", format: "uuid" },
-            },
-          ],
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: {
-                    name: { type: "string" },
-                    trigger_type: {
-                      type: "string",
-                      enum: [
-                        "subscriber_joined",
-                        "lead_magnet_claimed",
-                        "location_change",
-                        "custom_webhook",
-                      ],
-                    },
-                    action_type: {
-                      type: "string",
-                      enum: ["send_email", "add_to_list", "send_notification"],
-                    },
-                  },
-                  required: ["name", "trigger_type", "action_type"],
-                },
-              },
-            },
-          },
           responses: {
-            "201": {
-              description: "Automation created",
-            },
+            "410": { description: "Custom automation creation is paused" },
           },
         },
       },
       "/api/webhooks/automation-trigger": {
         post: {
-          summary: "Trigger an automation workflow (public endpoint)",
-          description:
-            "Call this endpoint from external systems (service site, webhooks, etc) to trigger automation workflows",
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: {
-                  type: "object",
-                  properties: {
-                    workspace_id: {
-                      type: "string",
-                      format: "uuid",
-                      description: "The workspace to trigger automations for",
-                    },
-                    trigger_type: {
-                      type: "string",
-                      enum: [
-                        "subscriber_joined",
-                        "lead_magnet_claimed",
-                        "location_change",
-                      ],
-                    },
-                    subscriber_id: {
-                      type: "string",
-                      format: "uuid",
-                      nullable: true,
-                    },
-                    event_data: {
-                      type: "object",
-                      description: "Trigger-specific event data",
-                    },
-                  },
-                  required: ["workspace_id", "trigger_type", "event_data"],
-                },
-              },
-            },
-          },
+          summary: "Legacy automation webhook paused",
+          description: "This endpoint does not execute actions or record events while paused.",
           responses: {
-            "200": {
-              description: "Automations triggered",
-              content: {
-                "application/json": {
-                  schema: {
-                    type: "object",
-                    properties: {
-                      automations_triggered: { type: "integer" },
-                      logs: { type: "array" },
-                    },
-                  },
-                },
-              },
-            },
+            "410": { description: "Custom automation webhooks are paused" },
           },
         },
       },
