@@ -6,6 +6,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ### Pending verification and rollout
 
+- Audit SEND-01/02: scheduled broadcasts conditionally claim the selected workspace, revision and due time, dispatch only the claimed content and propagate the same durable attempt ID into the queue. Stale recovery no longer resets missing or mismatched delivery identity to draft; uncertain claims require operational reconciliation. Scheduled outcome persistence failures are reported rather than silently ignored. No database migration or scheduler cadence change. Requires CI and deployment verification; no live email test.
+
 - Add optional exact-origin CORS support for one explicitly configured Veloce preview host (`VELOCE_PREVIEW_ORIGIN`). Only non-admin API paths accept this additional origin; existing origin behavior, authentication, rate limits and workspace permission checks are unchanged. No wildcard preview hosts or database changes. Disabled when unset or invalid. Requires CI, explicit production environment configuration and browser preflight verification before authenticated preview testing.
 
 ## December 16, 2026

@@ -103,3 +103,14 @@ export function campaignOutcome(result: { sentCount: number; failedCount: number
 export function belongsToAttempt(jobStarted: string | null, claimStarted: string | null): boolean {
   return !!jobStarted && !!claimStarted && Date.parse(jobStarted) >= Date.parse(claimStarted);
 }
+
+/** Never infer that an attempt did not send from missing/mismatched job history.
+ * An uncertain claim remains held for explicit operational reconciliation. */
+export function reconcileAttemptOutcome(attemptId: string | null, job: {
+  delivery_attempt_id: string | null; status: string | null; sent_so_far: number | null;
+} | null) {
+  if (!attemptId || !job || job.delivery_attempt_id !== attemptId) return null;
+  if (job.status !== "complete" && job.status !== "failed") return null;
+  if (typeof job.sent_so_far !== "number" || !Number.isSafeInteger(job.sent_so_far) || job.sent_so_far < 0) return null;
+  return campaignOutcome({ sentCount: job.sent_so_far, failedCount: job.status === "failed" ? 1 : 0, remaining: 0 });
+}
