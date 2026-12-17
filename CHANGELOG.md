@@ -2,6 +2,16 @@
 
 The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
 
+## December 16, 2026
+
+### Pending verification and rollout
+
+- Geographic audience comparison provides per-area matched and confirmed email-eligible counts, distinct union counts and overlap for up to five areas. Reuses existing geographic and campaign audience RPCs, projects only IDs and location evidence, honors the selected location source, caps combined scanned rows at 50,000, returns no contact IDs, and refuses partial results. Read-only preview; concurrent changes can affect results. No migration or provider cost.
+
+### Verified production releases
+
+- Saved contact coordinate provenance and source filters deployed (backend #37, commit 437705f8; frontend #41). Production migration and security invariants checked; existing contacts left unattributed. Submission location history and restricted raw IP access, automatic edge enrichment and strict radius validation were previously deployed. Raw IP retention and orphaned-submission erasure remain outstanding.
+
 ## December 15, 2026
 
 ### Pending verification and rollout
