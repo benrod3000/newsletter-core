@@ -6,6 +6,7 @@ import { logAudit, extractRequestMeta, AUDIT_ACTIONS } from "@/lib/audit-log";
 import { quoteFilterValue } from "@/lib/postgrest";
 import { parseGeoAreas, fetchSubscribersInAreas } from "@/lib/geo-areas";
 import { parseCoordinateFilter, matchesCoordinateFilter, applyCoordinateFilter } from "@/lib/contact-coordinate-filter";
+import { parseContactStatus, matchesContactStatus, applyContactStatus } from "@/lib/contact-status-filter";
 import { toE164 } from "@/lib/phone";
 
 /** Subscriber ids are uuid primary keys (migration 001). */
@@ -31,7 +32,9 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
   const url = new URL(req.url);
   const limit = Math.min(parseInt(url.searchParams.get("limit") || "100"), 1000);
   const offset = parseInt(url.searchParams.get("offset") || "0");
-  const status = url.searchParams.get("status");
+  let status: ReturnType<typeof parseContactStatus>;
+  try { status = parseContactStatus(url.searchParams); } catch { return NextResponse.json({ error: "Invalid contact status" }, { status: 400 }); }
+  if (!Number.isSafeInteger(limit) || limit < 1 || !Number.isSafeInteger(offset) || offset < 0) return NextResponse.json({ error: "Invalid pagination" }, { status: 400 });
 
   /*
    * Areas are a union. The picker allows several and draws a circle for each,
@@ -70,11 +73,7 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
 
     const filtered = rows.filter((s) => {
       if (!matchesCoordinateFilter(s, source)) return false;
-      if (status === "confirmed" && (!s.confirmed || s.suppressed)) return false;
-      if (status === "pending" && (s.confirmed || s.suppressed)) return false;
-      if (status === "unsubscribed" && (!s.suppressed || s.suppressed_reason !== "unsubscribe")) return false;
-      if (status === "suppressed" && !s.suppressed) return false;
-      if ((status === "active" || status === "at_risk" || status === "cold") && s.health_score !== status) return false;
+      if (!matchesContactStatus(s, status)) return false;
       if (joinedAfter && s.created_at < joinedAfter) return false;
       if (joinedBefore && s.created_at > `${joinedBefore}T23:59:59`) return false;
       if (search) {
@@ -96,13 +95,7 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
     .eq("workspace_id", ctx.workspaceId);
 
   query = applyCoordinateFilter(query, source);
-  if (status === "confirmed") query = query.eq("confirmed", true).eq("suppressed", false);
-  else if (status === "pending") query = query.eq("confirmed", false).eq("suppressed", false);
-  else if (status === "unsubscribed") query = query.eq("suppressed", true).eq("suppressed_reason", "unsubscribe");
-  else if (status === "suppressed") query = query.eq("suppressed", true);
-  else if (status === "active" || status === "at_risk" || status === "cold") {
-    query = query.eq("health_score", status);
-  }
+  query = applyContactStatus(query, status);
 
   const joinedAfter = url.searchParams.get("joined_after");
   const joinedBefore = url.searchParams.get("joined_before");
@@ -119,6 +112,7 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
 
   const { data, error, count } = await query
     .order("created_at", { ascending: false })
+    .order("id", { ascending: true })
     .range(offset, offset + limit - 1);
 
   if (error) {
@@ -126,8 +120,12 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
     return NextResponse.json({ error: "Failed to fetch subscribers" }, { status: 500 });
   }
 
+  if (!Array.isArray(data) || count === null || !Number.isSafeInteger(count) || count < 0 ||
+      data.length !== Math.min(limit, Math.max(0, count - offset))) {
+    return NextResponse.json({ error: "Exact contact count unavailable" }, { status: 503 });
+  }
   return NextResponse.json(
-    { subscribers: data || [], total: count ?? 0, limit, offset, coordinate_source: source },
+    { subscribers: data, total: count, limit, offset, coordinate_source: source },
     { status: 200 }
   );
 });
