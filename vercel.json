@@ -24,10 +24,6 @@
       "schedule": "0 2 * * *"
     },
     {
-      "path": "/api/admin/automations/smart-tags/run",
-      "schedule": "0 4 * * *"
-    },
-    {
       "path": "/api/admin/campaigns/recover",
       "schedule": "0 1 * * *"
     },

@@ -30,7 +30,6 @@ export const CRON_PATHS = [
   "/api/admin/automations/process",
   "/api/admin/automations/confirm-remind/run",
   "/api/admin/automations/auto-clean/run",
-  "/api/admin/automations/smart-tags/run",
 ] as const;
 
 export function isCronPath(pathname: string): boolean {

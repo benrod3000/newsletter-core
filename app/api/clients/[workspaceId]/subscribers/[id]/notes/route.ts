@@ -3,6 +3,7 @@ import { withWorkspace } from "@/lib/with-workspace";
 import { isUuid } from "@/lib/route-params";
 import { logError } from "@/lib/logger";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { ACTIVITY_WINDOW_DAYS, recordedActivityTags } from "@/lib/automations/smart-tags";
 
 /**
  * Confirm a subscriber belongs to the caller's workspace.
@@ -36,42 +37,44 @@ export const GET = withWorkspace<{ workspaceId: string; id: string }>(
       return NextResponse.json({ error: "Invalid subscriber ID" }, { status: 422 });
     }
 
-    if (!(await subscriberBelongsToWorkspace(db, id, ctx.workspaceId))) {
-      return NextResponse.json({ error: "Subscriber not found" }, { status: 404 });
-    }
+    const { data: contact, error: contactError } = await db.from("subscribers")
+      .select("id, consent_analytics_tracking").eq("id", id).eq("workspace_id", ctx.workspaceId).maybeSingle();
+    if (contactError) return NextResponse.json({ error: "Could not load contact" }, { status: 500 });
+    if (!contact) return NextResponse.json({ error: "Subscriber not found" }, { status: 404 });
 
     const [notesRes, tagsRes] = await Promise.all([
-      db.from("subscriber_notes")
-        .select("*")
-        .eq("subscriber_id", id)
-        .order("created_at", { ascending: false }),
-      db.from("subscriber_tags").select("tag").eq("subscriber_id", id),
+      db.from("subscriber_notes").select("*").eq("subscriber_id", id).eq("workspace_id", ctx.workspaceId).order("created_at", { ascending: false }),
+      db.from("subscriber_tags").select("tag").eq("subscriber_id", id).eq("workspace_id", ctx.workspaceId),
     ]);
-
-    // The table exists as of migration 059. Before that it did not, supabase-js
-    // reported the missing relation as { error }, and the `?? []` below swallowed
-    // it - so this returned an empty list forever while the UI showed a working
-    // notes panel. The error check stays: an empty list and a failed read still
-    // look identical from the outside, which is what made it invisible.
-    if (notesRes.error) {
-      logError(notesRes.error, {
-        route: "clients.subscribers.notes.get",
-        workspaceId: ctx.workspaceId,
-        subscriberId: id,
-      });
-    }
-    if (tagsRes.error) {
-      logError(tagsRes.error, {
-        route: "clients.subscribers.notes.get",
-        workspaceId: ctx.workspaceId,
-        subscriberId: id,
-      });
+    if (notesRes.error || tagsRes.error) {
+      logError(notesRes.error ?? tagsRes.error, { route: "clients.subscribers.notes.get", workspaceId: ctx.workspaceId, subscriberId: id });
+      return NextResponse.json({ error: "Could not load notes and saved tags" }, { status: 500 });
     }
 
+    // No background scan, no automatic writes, no identity inference.
+    // Only display current permitted tracking evidence; count failures are unknown.
+    const asOf = new Date();
+    const since = new Date(asOf.getTime() - ACTIVITY_WINDOW_DAYS * 86_400_000).toISOString();
+    let activityTags: string[] | null = null;
+    let activityStatus = "not_available";
+    if (contact.consent_analytics_tracking === true) {
+      const counts = await Promise.all(["open", "click"].map(event => db.from("campaign_events")
+        .select("id", { count: "exact", head: true })
+        .eq("workspace_id", ctx.workspaceId).eq("subscriber_id", id).eq("event_type", event)
+        .gte("occurred_at", since).lte("occurred_at", asOf.toISOString())));
+      if (counts.some(result => result.error)) {
+        logError(counts.find(result => result.error)?.error, { route: "clients.subscribers.activity", workspaceId: ctx.workspaceId });
+      } else {
+        activityTags = recordedActivityTags(counts[0].count, counts[1].count);
+        if (activityTags !== null) activityStatus = "available";
+      }
+    }
     return NextResponse.json({
       notes: notesRes.data ?? [],
       tags: (tagsRes.data ?? []).map((t) => t.tag),
-    });
+      saved_tag_provenance: "unclassified",
+      recorded_activity: { status: activityStatus, tags: activityTags, window_days: ACTIVITY_WINDOW_DAYS, as_of: asOf.toISOString() },
+    }, { headers: { "Cache-Control": "private, no-store" } });
   }
 );
 

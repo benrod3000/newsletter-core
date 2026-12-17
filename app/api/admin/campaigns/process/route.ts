@@ -15,80 +15,71 @@ async function processScheduledCampaigns(req: NextRequest) {
   const supabase = getSupabaseClient();
   const nowIso = new Date().toISOString();
   const baseUrl = getApiBaseUrl(req);
-  const dueQuery = supabase
+  const { data: dueCampaigns, error: dueError } = await supabase
     .from("campaigns")
-    .select("id, workspace_id, subject, audience, geo_filter, editor_html, editor_css, plain_text")
+    .select("id, workspace_id, updated_at, scheduled_for")
     .eq("status", "scheduled")
     .lte("scheduled_for", nowIso);
-  const { data: dueCampaigns, error: dueError } = await dueQuery;
-  if (dueError) return NextResponse.json({ error: `Failed to load scheduled campaigns: ${dueError.message}` }, { status: 500 });
-  if (!dueCampaigns || dueCampaigns.length === 0) return NextResponse.json({ ok: true, processed: 0, sent: 0 });
-  let sent = 0;
-  for (const campaign of dueCampaigns) {
-    // Claim the campaign before sending anything.
-    //
-    // This ran once a day, so two invocations could never overlap and the
-    // select-then-send was safe by accident. It now runs every five minutes,
-    // and a send that outlives its interval would otherwise be picked up again
-    // by the next run while the first was still draining - enqueueCampaignJob
-    // has no per-campaign guard, so that means a second job over the same
-    // audience and a duplicate delivery to everyone on it.
-    //
-    // The update is the lock: whichever run's statement lands first moves the
-    // row out of 'scheduled', and the other matches nothing and skips.
+  if (dueError) return NextResponse.json({ error: "Failed to load scheduled campaigns" }, { status: 500 });
+  let processed = 0, sent = 0, failures = 0;
+  for (const candidate of dueCampaigns ?? []) {
+    // Compare the selected revision AND scheduled time. A canceled and
+    // rescheduled broadcast must never be sent by this stale invocation.
+    if (!candidate.updated_at || !candidate.scheduled_for) { failures++; continue; }
     const claimStarted = new Date().toISOString();
     const attemptId = randomUUID();
     const { data: claimed, error: claimError } = await supabase
       .from("campaigns")
       .update({ status: "sending", delivery_attempt_id: attemptId, last_sent_at: claimStarted, updated_by: "cron" })
-      .eq("id", campaign.id)
+      .eq("id", candidate.id)
+      .eq("workspace_id", candidate.workspace_id)
       .eq("status", "scheduled")
-      .select("id")
+      .eq("updated_at", candidate.updated_at)
+      .eq("scheduled_for", candidate.scheduled_for)
+      .lte("scheduled_for", nowIso)
+      .select("id, workspace_id, subject, audience, geo_filter, editor_html, editor_css, plain_text")
       .maybeSingle();
 
     if (claimError) {
-      logError(claimError, { campaignId: campaign.id, attemptId, workspaceId: campaign.workspace_id, scope: "process.claim" });
+      failures++;
+      logError(claimError, { campaignId: candidate.id, attemptId, workspaceId: candidate.workspace_id, scope: "process.claim" });
       continue;
     }
-    if (!claimed) continue; // Another run got there first.
-
+    if (!claimed) continue;
+    processed++;
     try {
+      // Use only the row returned by the successful conditional claim.
       const result = await sendCampaignBlast({
-        workspaceId: campaign.workspace_id, subject: campaign.subject,
-        message: campaign.plain_text || "Newsletter update.",
-        messageHtml: campaign.editor_html ?? "", messageCss: campaign.editor_css ?? "",
-        audience: campaign.audience ?? "confirmed", geoFilter: parseGeoFilter(campaign.geo_filter),
-        campaignId: campaign.id, baseUrl,
+        workspaceId: claimed.workspace_id, subject: claimed.subject,
+        message: claimed.plain_text || "Newsletter update.",
+        messageHtml: claimed.editor_html ?? "", messageCss: claimed.editor_css ?? "",
+        audience: claimed.audience ?? "confirmed", geoFilter: parseGeoFilter(claimed.geo_filter),
+        campaignId: claimed.id, attemptId, baseUrl,
       });
       sent += result.sentCount;
-      // A drain that ran out of time leaves recipients pending; the recovery
-      // cron finishes it. Marking the campaign "sent" here would report a
-      // partial send as a complete one.
-      const outcome = campaignOutcome(result);
-      await supabase.from("campaigns").update({
-        ...outcome,
+      const { data: synced, error: syncError } = await supabase.from("campaigns").update({
+        ...campaignOutcome(result),
         last_sent_at: claimStarted,
         updated_by: "cron",
-      }).eq("id", campaign.id).eq("status", "sending").eq("delivery_attempt_id", attemptId);
+      }).eq("id", claimed.id).eq("workspace_id", claimed.workspace_id)
+        .eq("status", "sending").eq("delivery_attempt_id", attemptId).select("id").maybeSingle();
+      if (syncError || !synced) {
+        failures++;
+        logError(syncError ?? new Error("Campaign outcome not persisted"), { campaignId: claimed.id, attemptId, scope: "process.sync" });
+      }
     } catch (err) {
-      logError(err, { campaignId: campaign.id, workspaceId: campaign.workspace_id })
-      // Put it back to 'scheduled', not just record the error. The claim above
-      // moved it to 'sending', and the due query only selects 'scheduled' - so
-      // leaving it there would strand the campaign permanently on a failure it
-      // used to recover from on the next run.
-      //
-      // sendCampaignBlast only throws before any mail moves (sending limit,
-      // unresolvable provider, enqueue failure), so a retry cannot duplicate a
-      // delivery. It does mean a workspace with a broken provider retries every
-      // five minutes instead of daily; last_error records why each time.
-      await supabase.from("campaigns").update({
-        status: "sending",
-        last_error: err instanceof Error ? err.message : "Send failed",
+      failures++;
+      logError(err, { campaignId: claimed.id, workspaceId: claimed.workspace_id, attemptId });
+      // Do not reset an uncertain delivery to scheduled/draft.
+      const { error: holdError } = await supabase.from("campaigns").update({
+        last_error: "Delivery interrupted; reconciliation required",
         updated_by: "cron",
-      }).eq("id", campaign.id).eq("status", "sending").eq("delivery_attempt_id", attemptId);
+      }).eq("id", claimed.id).eq("workspace_id", claimed.workspace_id)
+        .eq("status", "sending").eq("delivery_attempt_id", attemptId);
+      if (holdError) logError(holdError, { campaignId: claimed.id, attemptId, scope: "process.hold" });
     }
   }
-  return NextResponse.json({ ok: true, processed: dueCampaigns.length, sent });
+  return NextResponse.json({ ok: failures === 0, processed, sent, failures }, { status: failures ? 500 : 200 });
 }
 
 export const POST = processScheduledCampaigns;

@@ -1,6 +1,6 @@
 import { deliveryConfigFingerprint } from "@/lib/delivery-config-fingerprint";
 import type { DrainParams } from "@/lib/send-queue";
-import { campaignOutcome } from "@/lib/campaign-lifecycle";
+import { campaignOutcome, reconcileAttemptOutcome } from "@/lib/campaign-lifecycle";
 import { NextRequest } from "next/server";
 import { requireCronSecret } from "@/lib/cron-auth";
 import { apiSuccess, apiInternalError } from "@/lib/api-response";
@@ -227,15 +227,17 @@ async function reconcileStaleCampaigns(supabase: ReturnType<typeof getSupabaseCl
       .eq("workspace_id", campaign.workspace_id).order("started_at", { ascending: false })
       .limit(1).maybeSingle();
     if (jobError) { logError(jobError, { scope: "recover.staleJob" }); continue; }
-    if (!campaign.delivery_attempt_id) continue; // Legacy claim: require manual review.
-    const currentJob = job && job.delivery_attempt_id === campaign.delivery_attempt_id ? job : null;
-    if (currentJob?.status === "sending") continue;
-    const outcome = currentJob
-      ? campaignOutcome({ sentCount: currentJob.sent_so_far ?? 0, failedCount: currentJob.status === "failed" ? 1 : 0, remaining: 0 })
-      : { status: "draft", sent_count: 0, last_error: "Interrupted before job creation; review before retrying" };
+    const outcome = reconcileAttemptOutcome(campaign.delivery_attempt_id, job);
+    if (!outcome) {
+      if (!job || !campaign.delivery_attempt_id || job.delivery_attempt_id !== campaign.delivery_attempt_id) {
+        logWarn("Recovery held: missing or mismatched delivery identity", { campaignId: campaign.id });
+      }
+      continue;
+    }
     const { error: updateError } = await supabase.from("campaigns").update({ ...outcome, scheduled_for: null, updated_by: "cron" })
       .eq("id", campaign.id).eq("workspace_id", campaign.workspace_id)
-      .eq("status", "sending").eq("updated_at", campaign.updated_at);
+      .eq("status", "sending").eq("updated_at", campaign.updated_at)
+      .eq("delivery_attempt_id", campaign.delivery_attempt_id!);
     if (updateError) logError(updateError, { scope: "recover.reconcileCampaign" });
   }
 }

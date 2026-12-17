@@ -8,6 +8,8 @@ import { quoteFilterValue } from "@/lib/postgrest";
 import { parseGeoAreas, fetchSubscribersInAreas } from "@/lib/geo-areas";
 import { parseCoordinateFilter, matchesCoordinateFilter, applyCoordinateFilter } from "@/lib/contact-coordinate-filter";
 
+import { parseContactStatus, matchesContactStatus, applyContactStatus } from "@/lib/contact-status-filter";
+
 const COLUMNS = [
   "email", "first_name", "last_name", "phone_number", "date_of_birth",
   "country", "region", "city", "timezone", "locale",
@@ -46,7 +48,7 @@ function csvEscape(value: unknown): string {
  * Export subscribers as CSV.
  *
  * Query params:
- * - status: "confirmed" | "pending" (optional - exports all if omitted)
+ * - status: same seven statuses as Contacts (optional - exports all if omitted)
  * - ids: comma-separated subscriber uuids (optional - exports just those)
  * - areas: `lat,lng,radiusMiles` triples separated by `;` - several areas are a union
  * - near_lat / near_lng / radius: the original single-area form, still accepted
@@ -68,7 +70,8 @@ function csvEscape(value: unknown): string {
  */
 export const GET = withWorkspace(async ({ req, ctx, db }) => {
   const params = new URL(req.url).searchParams;
-  const status = params.get("status");
+  let status: ReturnType<typeof parseContactStatus>;
+  try { status = parseContactStatus(params); } catch { return NextResponse.json({ error: "Invalid contact status" }, { status: 400 }); }
 
   /*
    * Parsed strictly and capped.
@@ -172,8 +175,7 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
 
           q = applyCoordinateFilter(q, source, "subscriber");
           if (ids) q = q.in("subscriber_id", ids);
-          if (status === "confirmed") q = q.eq("subscribers.confirmed", true);
-          else if (status === "pending") q = q.eq("subscribers.confirmed", false);
+          q = applyContactStatus(q, status, "subscriber");
           if (joinedAfter) q = q.gte("subscribers.created_at", joinedAfter);
           if (joinedBefore) q = q.lte("subscribers.created_at", `${joinedBefore}T23:59:59`);
           if (afterId) q = q.gt("id", afterId);
@@ -239,8 +241,7 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
         if (!matchesCoordinateFilter(s, source)) return false;
         if (memberIds && !memberIds.has(s.id)) return false;
         if (ids && !ids.includes(s.id)) return false;
-        if (status === "confirmed" && !s.confirmed) return false;
-        if (status === "pending" && s.confirmed) return false;
+        if (!matchesContactStatus(s, status)) return false;
         if (joinedAfter && s.created_at < joinedAfter) return false;
         if (joinedBefore && s.created_at > `${joinedBefore}T23:59:59`) return false;
         if (needle) {
@@ -262,8 +263,7 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
 
         q = applyCoordinateFilter(q, source);
         if (ids) q = q.in("id", ids);
-        if (status === "confirmed") q = q.eq("confirmed", true);
-        else if (status === "pending") q = q.eq("confirmed", false);
+        q = applyContactStatus(q, status);
         if (joinedAfter) q = q.gte("created_at", joinedAfter);
         if (joinedBefore) q = q.lte("created_at", `${joinedBefore}T23:59:59`);
         if (search) {
