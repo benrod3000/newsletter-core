@@ -62,7 +62,8 @@ export function renderTemplate(template: string, data: Record<string, string>): 
 export function buildHtmlFromEditor(
   editorHtml: string,
   editorCss = "",
-  branding: Branding = DEFAULT_BRANDING
+  branding: Branding = DEFAULT_BRANDING,
+  publicView = false
 ) {
   const { primary, secondary, logoUrl, name } = branding;
   const safeName = escapeHtml(name);
@@ -92,9 +93,9 @@ export function buildHtmlFromEditor(
       </div>
       <hr style="border:none;border-top:1px solid #27272a;margin:32px 0;">
       <p style="color:#71717a;font-size:12px;line-height:1.5;margin:0;">
-        You are receiving this email because you subscribed to ${safeName}.
+        ${publicView ? `Published by ${safeName}. To unsubscribe, use the link in your original email.` : `You are receiving this email because you subscribed to ${safeName}.
         <br>
-        <a href="{{ unsubscribe_url }}" style="color:#71717a;text-decoration:underline;">Unsubscribe</a>
+        <a href="{{ unsubscribe_url }}" style="color:#71717a;text-decoration:underline;">Unsubscribe</a>`}
       </p>
     </td></tr>
   </table>
@@ -102,8 +103,8 @@ export function buildHtmlFromEditor(
 </html>`;
 }
 
-export function buildWebVersionUrl(baseUrl: string, campaignId: string, subscriberId: string): string {
-  return `${baseUrl}/web/${encodeURIComponent(campaignId)}?s=${encodeURIComponent(subscriberId)}`;
+export function buildWebVersionUrl(baseUrl: string, campaignId: string): string {
+  return `${baseUrl}/web/${encodeURIComponent(campaignId)}`;
 }
 
 function maybeCapitalizeLowercaseName(value: string | null): string {

@@ -1,41 +1,12 @@
-/**
- * lead-magnet.ts - delivering the file a capture widget promised.
- *
- * Widgets are **single opt-in**: the submit handler inserts the subscriber with
- * `confirmed: true`, and the widget copy says the link is on its way by email.
- * So this is a delivery email, not a double opt-in confirmation. The confirmation
- * flow in `confirmation-email.ts` carries a lead magnet too, but only for
- * `/api/subscribe`, where the address genuinely has to be confirmed first.
- *
- * Nothing sent this before. `widgets.download_url` is `NOT NULL` and the column
- * defaults promise delivery ("Check your inbox! The download link is on its
- * way."), but the only thing the submit handler did with it was hand it to a
- * `subscriber_joined` automation - and there are zero automation_triggers in
- * production, so the lookup returned an empty list and the function returned
- * without sending. Even with a trigger, automations run on a **daily** cron
- * (Vercel Hobby ceiling), so "on its way" would have meant up to 24 hours.
- * Two people requested Ben's resume and got nothing.
- *
- * The link is wrapped in `/api/track/click` with `kind=lead_magnet`, matching
- * what `/api/confirm` builds, because that click event is what populates
- * `lead_magnet_claimed` in the admin surface and the `claimed_offer` audience in
- * `campaign_audience()`. Both had been permanently empty for the same reason.
- */
-
+/** Capture Forms deliver the requested file independently of legacy signup. */
+import { signTracking, trackedDestination } from "@/lib/tracking-signature";
 import { escapeHtml, readableTextOn, DEFAULT_BRANDING, type Branding } from "@/lib/branding";
 import { resolveTransactionalConfig, sendEmail } from "@/lib/email-sender";
 import { logError } from "@/lib/logger";
 
 export type LeadMagnetEmailResult = { sent: true } | { sent: false; reason: string };
 
-/**
- * Wrap a lead magnet URL in a tracked click.
- *
- * `u` is `encodeURIComponent`-ed *before* `searchParams.set` encodes it again,
- * because `/api/track/click` reads it with a single `decodeURIComponent`. Keep
- * the double encoding: dropping it breaks any destination with a query string of
- * its own. `/api/confirm` builds the same shape - if you change one, change both.
- */
+/** Preserve the double encoding of existing download links. */
 export function buildTrackedLeadMagnetUrl({
   appUrl,
   subscriberId,
@@ -47,11 +18,16 @@ export function buildTrackedLeadMagnetUrl({
   leadUrl: string;
   leadTitle?: string | null;
 }): string {
+  const destination = trackedDestination(leadUrl);
+  if (!destination) throw new Error("Invalid download URL");
+  const signature = signTracking("lead-magnet", null, subscriberId, destination, leadTitle || null);
+  if (!signature) return destination;
   const tracked = new URL("/api/track/click", appUrl);
   tracked.searchParams.set("s", subscriberId);
-  tracked.searchParams.set("u", encodeURIComponent(leadUrl));
+  tracked.searchParams.set("u", encodeURIComponent(destination));
   tracked.searchParams.set("kind", "lead_magnet");
   if (leadTitle) tracked.searchParams.set("title", leadTitle);
+  tracked.searchParams.set("sig", signature);
   return tracked.toString();
 }
 
@@ -117,6 +93,7 @@ export async function sendLeadMagnetEmail({
   emailSubject,
   emailBody,
   emailHeading,
+  trackingAllowed = false,
   branding = DEFAULT_BRANDING,
 }: {
   email: string;
@@ -157,6 +134,7 @@ export async function sendLeadMagnetEmail({
    * somewhere else. Uses the same shell as `buildHtmlFromEditor`, so a lead magnet
    * and a campaign read as the same sender.
    */
+  trackingAllowed?: boolean;
   branding?: Branding;
 }): Promise<LeadMagnetEmailResult> {
   // The From name is the workspace's, not the product's. The address stays on the
@@ -180,7 +158,10 @@ export async function sendLeadMagnetEmail({
   const safeSender = sender ? escapeHtml(sender) : null;
 
   try {
-    const downloadUrl = buildTrackedLeadMagnetUrl({ appUrl: baseUrl, subscriberId, leadUrl, leadTitle });
+    const downloadUrl = trackingAllowed
+      ? buildTrackedLeadMagnetUrl({ appUrl: baseUrl, subscriberId, leadUrl, leadTitle })
+      : trackedDestination(leadUrl);
+    if (!downloadUrl) throw new Error("Invalid download URL");
 
     // CAN-SPAM requires the opt-out mechanism in the message itself, not only in
     // a header. A widget subscriber is on a list now, so this is not exempt.
@@ -226,7 +207,7 @@ export async function sendLeadMagnetEmail({
     const buttonHtml = `
       <table cellpadding="0" cellspacing="0" border="0" style="margin:4px 0 28px;">
         <tr><td style="background:${primary};border:3px solid ${ink};">
-          <a href="${downloadUrl}"
+          <a href="${escapeHtml(downloadUrl)}"
              style="display:block;color:${buttonText};font-family:Helvetica,Arial,sans-serif;font-size:15px;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;padding:16px 40px;text-decoration:none;">
             Open ${safeLabel}
           </a>
@@ -279,7 +260,7 @@ export async function sendLeadMagnetEmail({
           </p>
           <p style="color:#a1a1aa;font-family:Helvetica,Arial,sans-serif;font-size:12px;line-height:1.6;margin:0;">
             If the button does not work, use this link:<br>
-            <a href="${downloadUrl}" style="color:#71717a;text-decoration:underline;word-break:break-all;">${escapeHtml(downloadUrl)}</a>
+            <a href="${escapeHtml(downloadUrl)}" style="color:#71717a;text-decoration:underline;word-break:break-all;">${escapeHtml(downloadUrl)}</a>
           </p>
         </td></tr>
       </table>

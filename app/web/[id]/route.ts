@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
-import { buildHtmlFromEditor, buildWebVersionUrl, mergeDataForRecipient, renderTemplate, type MergeRecipient } from "@/lib/campaign-personalization";
-import { injectTracking } from "@/lib/campaign-tracking";
-import { getApiBaseUrl } from "@/lib/geo-utils";
+import { buildHtmlFromEditor, renderTemplate } from "@/lib/campaign-personalization";
+import { isUuid } from "@/lib/route-params";
 import { sanitizeCampaignHtml, sanitizeCampaignCss } from "@/lib/sanitize-campaign-html";
 import { resolveBranding, BRANDING_COLUMNS } from "@/lib/branding";
 
@@ -16,13 +15,9 @@ type WebCampaign = {
 };
 
 
-// Was a private copy of the deleted getBaseUrl, with the same NEXT_PUBLIC_APP_URL
-// preference and the same consequence: this page injects tracking, so its pixel
-// and links pointed at the frontend's catch-all and recorded nothing.
-
-export async function GET(req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
+export async function GET(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const subscriberId = req.nextUrl.searchParams.get("s");
+  if (!isUuid(id)) return new NextResponse("Not found", { status: 404 });
   const supabase = getSupabaseClient();
 
   const { data: campaign } = await supabase
@@ -47,38 +42,19 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ id: 
   // here even though the emailed copy is not: mail clients do not execute
   // script, a browser does.
   const baseHtml = buildHtmlFromEditor(
-    sanitizeCampaignHtml(campaign.editor_html),
+    sanitizeCampaignHtml(renderTemplate(campaign.editor_html ?? "", {})),
     sanitizeCampaignCss(campaign.editor_css),
-    resolveBranding(workspace)
+    resolveBranding(workspace),
+    true,
   );
 
-  if (!subscriberId) {
-    const html = renderTemplate(baseHtml, { web_version_url: "" });
-    return new NextResponse(html, {
-      status: 200,
-      headers: { "Content-Type": "text/html; charset=utf-8" },
-    });
-  }
-
-  const { data: subscriber } = await supabase
-    .from("subscribers")
-    .select("id, email, country, region, city, unsubscribe_token, first_name, last_name, date_of_birth, phone_number")
-    .eq("id", subscriberId)
-    .maybeSingle<MergeRecipient>();
-
-  if (!subscriber) {
-    return new NextResponse("Not found", { status: 404 });
-  }
-
-  const baseUrl = getApiBaseUrl(req);
-  const unsubscribeUrl = `${baseUrl}/unsubscribe?token=${subscriber.unsubscribe_token}`;
-  const webVersionUrl = buildWebVersionUrl(baseUrl, campaign.id, subscriber.id);
-  const mergeData = mergeDataForRecipient(subscriber, unsubscribeUrl, webVersionUrl);
-  const renderedHtml = renderTemplate(baseHtml, mergeData.html);
-  const trackedHtml = injectTracking(renderedHtml, campaign.id, subscriber.id, baseUrl);
-
-  return new NextResponse(trackedHtml, {
-    status: 200,
-    headers: { "Content-Type": "text/html; charset=utf-8" },
+  return new NextResponse(baseHtml, {
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; img-src https: http: data:; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+    },
   });
 }

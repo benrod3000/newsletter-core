@@ -28,6 +28,7 @@ import { DEFAULT_BRANDING } from "../branding";
 const saved = { ...process.env };
 
 const base = {
+  trackingAllowed: true,
   email: "someone@example.com",
   subscriberId: "11111111-1111-4111-8111-111111111111",
   leadUrl: "https://brod3000.com/images/resume.pdf",
@@ -42,6 +43,7 @@ function configure() {
 }
 
 beforeEach(() => {
+  process.env.JWT_SECRET = "test-signing-key";
   sendEmail.mockReset();
   sendEmail.mockResolvedValue(true);
   delete process.env.RESEND_API_KEY;
@@ -87,6 +89,13 @@ describe("buildTrackedLeadMagnetUrl", () => {
 });
 
 describe("sendLeadMagnetEmail", () => {
+  it("delivers a direct file link without tracking permission", async () => {
+    configure();
+    await sendLeadMagnetEmail({ ...base, trackingAllowed: false });
+    const [message] = sendEmail.mock.calls[0];
+    expect(message.html).toContain(base.leadUrl);
+    expect(message.html + message.text).not.toContain("/api/track/");
+  });
   it("reports a reason instead of sending when the platform is unconfigured", async () => {
     const result = await sendLeadMagnetEmail(base);
     expect(result.sent).toBe(false);

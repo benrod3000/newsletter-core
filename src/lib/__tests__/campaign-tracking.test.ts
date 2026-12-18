@@ -1,5 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { injectTracking } from "../campaign-tracking";
+
+beforeEach(() => { vi.stubEnv("JWT_SECRET", "test-signing-key"); });
+afterEach(() => { vi.unstubAllEnvs(); });
 
 const BASE = "https://mail.test";
 
