@@ -4,6 +4,10 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 18, 2026
 
+### Narrower contact privacy downloads
+
+- Use explicit fields for workspace and legacy admin contact exports; exclude subscriber action tokens, unreviewed URL/event metadata and internal note author IDs. Preserve existing workspace scoping, raw subject network fields and allowlisted network geography. Label downloads as partial subject-record exports, not complete access responses. Legacy admin download responses are no-store. Related detached records, retention and reviewed-request workflows remain unresolved. No schema migration or deletion.
+
 ### Current tracking permission coverage
 
 - Analytics includes the current count of email-eligible contacts with explicit tracking permission. Missing or inconsistent counts remain unavailable. Historical send denominators and recipient records are unchanged. No migration or backfill.

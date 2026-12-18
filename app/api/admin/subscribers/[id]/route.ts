@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { isUuid } from "@/lib/route-params";
 import { getSupabaseClient } from "@/lib/supabase";
 import { getAdminContextFromHeaders } from "@/lib/admin-context";
+import { SUBJECT_FIELDS, EVENT_FIELDS, EXPORT_NOTICE } from "@/lib/privacy-export";
 
 async function logGdprAuditEvent({
   req,
@@ -61,14 +62,14 @@ export async function GET(
   const supabase = getSupabaseClient();
   let subscriberQuery = supabase
     .from("subscribers")
-    .select("*")
+    .select(SUBJECT_FIELDS)
     .eq("id", id)
     .single();
 
   if (admin.role !== "owner" && admin.clientId) {
     subscriberQuery = supabase
       .from("subscribers")
-      .select("*")
+      .select(SUBJECT_FIELDS)
       .eq("id", id)
       .eq("workspace_id", admin.clientId)
       .single();
@@ -81,7 +82,7 @@ export async function GET(
 
   const { data: events, error: eventsError } = await supabase
     .from("campaign_events")
-    .select("id, campaign_id, event_type, url, metadata, occurred_at")
+    .select(EVENT_FIELDS)
     .eq("subscriber_id", id)
     .eq("workspace_id", subscriber.workspace_id)
     .order("occurred_at", { ascending: false });
@@ -104,7 +105,8 @@ export async function GET(
     exportedAt: new Date().toISOString(),
     subscriber,
     events: events ?? [],
-  });
+    export_scope: { ...EXPORT_NOTICE, legacy_subscriber_and_events_only: true },
+  }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function DELETE(
