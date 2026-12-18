@@ -330,8 +330,9 @@ async function processCase(delivery, inject=false) {
     await db.query('begin')
     const stop=async status=>{ await db.query('rollback'); return {status} }
     const request=(await db.query('select * from alert_lab.inbox where delivery=$1 for update',[delivery])).rows[0]
-    if (!request?.subject || !['customers/data_request','customers/redact'].includes(request.topic)) return await stop('review')
+    if (!request || !['customers/data_request','customers/redact'].includes(request.topic)) return await stop('review')
     if (request.outcome!=='review') return await stop('already-processed')
+    if (!request.subject) return await stop('review')
     const scope=[request.shop,request.installation]
     const link=(await db.query('select workspace from alert_lab.connection where shop=$1 and installation=$2 for share',scope)).rows[0]
     if (!link) return await stop('review')
