@@ -18,5 +18,5 @@ export async function trackingRecipient(
       .maybeSingle();
     if (campaignError || !campaign) return null;
   }
-  return subscriber;
+  return { email: subscriber.email, workspace_id: subscriber.workspace_id };
 }
