@@ -46,18 +46,23 @@ function mockData(existing: boolean, permission: boolean, race = false, failure 
   const writes = vi.fn();
   const keys = new Set<string>();
   let member = false;
+  let failNext = failure;
   const insert = vi.fn();
   const update = vi.fn();
   let first = true;
   mocks.from.mockImplementation((table: string) => {
+    const filters = new Map<string, unknown>();
     let columns = "";
     let key = "";
     const query = {
       select: (select: string) => { columns = select; return query; },
-      eq: (column: string, value: string) => { if (column === "id") key = value; return query; },
+      eq: (column: string, value: string) => { filters.set(column, value); if (column === "id") key = value; return query; },
       insert: (payload: object) => {
         writes(table);
-        if (table === failure) return { error: { code: "write_failure" } };
+        if (table === failNext) {
+          failNext = "";
+          return { error: { code: "write_failure" } };
+        }
         if (table === "subscriber_list_memberships") member = true;
         if (table === "widget_submissions" && "id" in payload) {
           const uid = String(payload.id);
@@ -75,7 +80,12 @@ function mockData(existing: boolean, permission: boolean, race = false, failure 
         if (table === "subscriber_list_memberships") return { data: member ? { id: 1 } : null };
         if (table === "widgets") return { data: { ...widget, type, fields: { phone: { required: true } }, list_id: "list" } };
         if (table === "clients") return { data: null };
-        if (columns === "consent_analytics_tracking") return { data: { consent_analytics_tracking: permission } };
+        if (columns === "consent_analytics_tracking") {
+          if (failure === "lookup") return { data: null, error: { code: "lookup_failure" } };
+          if (failure === "late_opt_out" && filters.get("suppressed") === false) return { data: null };
+          if (failure === "changed_address" && filters.get("email") === "sample@example.test") return { data: null };
+          return { data: { consent_analytics_tracking: permission } };
+        }
         const found = existing || !first;
         first = false;
         return { data: found ? { ...saved, ...contact } : null };
@@ -149,6 +159,35 @@ describe("Capture Form submission permissions", () => {
         expect(db.writes).not.toHaveBeenCalledWith("widget_submissions");
       }
     });
+  it.each(["late_opt_out", "changed_address", "lookup"])(
+    "keeps the response but skips delivery after %s", async failure => {
+      const db = mockData(true, true, false, failure);
+      const response = await submit(true, true, id);
+      expect(await response.json()).toMatchObject({ ok: true, email_sent: false });
+      await submit(true, true, id);
+      expect(mocks.deliver).not.toHaveBeenCalled();
+      expect(db.writes.mock.calls.flat()).toEqual(["subscriber_list_memberships", "widget_submissions", "widget_events"]);
+    });
+  it.each(["subscriber_list_memberships", "widget_submissions"])(
+    "recovers a failed %s write with two retries", async table => {
+      const db = mockData(true, true, false, table);
+      expect((await submit(true, true, id)).status).toBe(503);
+      expect((await submit(true, true, id)).status).toBe(200);
+      expect(await (await submit(true, true, id)).json()).toMatchObject({ replayed: true });
+      const successes = db.writes.mock.calls.flat();
+      successes.splice(successes.indexOf(table), 1);
+      expect(successes).toEqual(["subscriber_list_memberships", "widget_submissions", "widget_events"]);
+      expect(mocks.deliver).toHaveBeenCalledTimes(1);
+    });
+  it("counts the saved response before an uncertain provider result and never resends it", async () => {
+    const db = mockData(true, true);
+    mocks.deliver.mockRejectedValueOnce(new Error("timeout"));
+    expect(await (await submit(true, true, id)).json()).toMatchObject({ ok: true, email_sent: false });
+    expect(await (await submit(true, true, id)).json()).toMatchObject({ replayed: true });
+    expect(db.writes.mock.calls.flat()).toEqual(["subscriber_list_memberships", "widget_submissions", "widget_events"]);
+    expect(db.writes.mock.invocationCallOrder[2]).toBeLessThan(mocks.deliver.mock.invocationCallOrder[0]);
+    expect(mocks.deliver).toHaveBeenCalledTimes(1);
+  });
   it("acknowledges retries without repeating membership, conversion or delivery", async () => {
     const db = mockData(true, true);
     expect((await submit(true, true, id)).status).toBe(200);
