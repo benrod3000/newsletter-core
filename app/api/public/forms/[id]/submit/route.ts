@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
 import { readFormIpContext, formIpSnapshot } from "@/lib/form-ip-context";
@@ -83,6 +84,7 @@ export async function POST(
   }
 
   let body: {
+    attempt_id?: string;
     email?: string;
     first_name?: string;
     last_name?: string;
@@ -104,6 +106,7 @@ export async function POST(
   }
 
   if (!body || typeof body !== "object" ||
+      (body.attempt_id !== undefined && (typeof body.attempt_id !== "string" || !UUID_RE.test(body.attempt_id))) ||
       [body.email, body.first_name, body.last_name, body.phone, body.postal_code, body.message, body.turnstile_token]
         .some(value => value != null && typeof value !== "string")) {
     return NextResponse.json({ error: "Invalid form fields." }, { status: 400, headers: CORS_HEADERS });
@@ -206,6 +209,42 @@ export async function POST(
   const finalMessage = body.message?.trim().slice(0, 2000) || null;
   const smsConsentGiven = body.sms_consent === true;
 
+  // Use the existing submission primary key as the delivery gate. Never let
+  // an anonymous client choose a raw database ID or collide across forms.
+  let submissionId: string | null = null;
+  if (body.attempt_id) {
+    const hash = createHash("sha256").update(JSON.stringify([
+        workspaceId, widget.id, body.attempt_id, email, finalFirstName, finalLastName,
+        body.phone, smsConsentGiven, finalMessage, body.postal_code, body.browser_latitude,
+        body.browser_longitude, body.analytics_consent, body.permission_version, subscribes,
+      ])).digest();
+    // UUIDv8 with a custom SHA-256 payload.
+    hash[6] = (hash[6] & 0x0f) | 0x80;
+    hash[8] = (hash[8] & 0x3f) | 0x80;
+    submissionId = [hash.subarray(0, 4), hash.subarray(4, 6), hash.subarray(6, 8),
+      hash.subarray(8, 10), hash.subarray(10, 16)].map(part => part.toString("hex")).join("-");
+  }
+  const saveFailed = () => NextResponse.json(
+    { error: "We couldn't confirm your submission. Please retry without changing your answers." },
+    { status: 503, headers: CORS_HEADERS }
+  );
+  const findSubmission = (key: string) => supabase.from("widget_submissions")
+    .select("id").eq("workspace_id", workspaceId).eq("widget_id", widget.id)
+    .eq("id", key).maybeSingle();
+  // A saved submission does not establish whether the provider accepted mail.
+  const replay = () => NextResponse.json({
+    ok: true, replayed: true,
+    download_url: widget.type === "coupon" ? downloadUrl : null,
+  }, { headers: CORS_HEADERS });
+  if (submissionId) {
+    const prior = await findSubmission(submissionId);
+    if (prior.error) {
+      logError(prior.error, { route: "public.forms.submit.lookup", widgetId: id });
+      return saveFailed();
+    }
+    if (prior.data) return replay();
+  }
+
   const { subscriberId, suppressed, unsubscribeToken, error: subscriberError } = await resolveSubscriber({
     supabase,
     workspaceId,
@@ -237,14 +276,20 @@ export async function POST(
   // A suppressed person is never re-added regardless: they opted out, and a form
   // submission is not a fresh opt-in.
   if (listId && widget.subscribe_to_list && !suppressed) {
-    const { data: existingMembership } = await supabase
+    const membership = () => supabase
       .from("subscriber_list_memberships")
       .select("id")
       .eq("subscriber_id", subscriberId)
+      .eq("workspace_id", workspaceId)
       .eq("list_id", listId)
       .maybeSingle();
 
-    if (!existingMembership) {
+    const existing = await membership();
+    if (existing.error) {
+      logError(existing.error, { route: "public.forms.submit.membership", widgetId: id });
+      return saveFailed();
+    }
+    if (!existing.data) {
       const { error } = await supabase.from("subscriber_list_memberships").insert({
         subscriber_id: subscriberId,
         list_id: listId,
@@ -252,13 +297,15 @@ export async function POST(
         workspace_id: workspaceId,
       });
 
-      if (error) {
+      if (error && !(error.code === "23505" && (await membership()).data)) {
         logError(error, { route: "public.forms.submit.membership", widgetId: id });
+        return saveFailed();
       }
     }
   }
 
   const { error: submissionError } = await supabase.from("widget_submissions").insert({
+    ...(submissionId ? { id: submissionId } : {}),
     widget_id: widget.id,
     subscriber_id: subscriberId,
     // NOT NULL since migration 048.
@@ -276,7 +323,11 @@ export async function POST(
   });
 
   if (submissionError) {
+    if (submissionId && submissionError.code === "23505" && (await findSubmission(submissionId)).data) {
+      return replay();
+    }
     logError(submissionError, { route: "public.forms.submit.record", widgetId: id });
+    return saveFailed();
   }
 
   // Someone who has unsubscribed or bounced must not be mailed again just

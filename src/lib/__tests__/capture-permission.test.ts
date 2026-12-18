@@ -41,16 +41,28 @@ const widget = {
   subscribe_to_list: true, type: "lead_magnet", download_url: "https://test.invalid/file",
 };
 const saved = { id: "contact", suppressed: false, unsubscribe_token: "example", latitude: 1, longitude: 1 };
-function mockData(existing: boolean, permission: boolean, race = false) {
+function mockData(existing: boolean, permission: boolean, race = false, failure = "") {
+  const writes = vi.fn();
+  const keys = new Set<string>();
+  let member = false;
   const insert = vi.fn();
   const update = vi.fn();
   let first = true;
   mocks.from.mockImplementation((table: string) => {
     let columns = "";
+    let key = "";
     const query = {
       select: (select: string) => { columns = select; return query; },
-      eq: () => query,
+      eq: (column: string, value: string) => { if (column === "id") key = value; return query; },
       insert: (payload: object) => {
+        writes(table);
+        if (table === failure) return { error: { code: "write_failure" } };
+        if (table === "subscriber_list_memberships") member = true;
+        if (table === "widget_submissions" && "id" in payload) {
+          const uid = String(payload.id);
+          if (keys.has(uid)) return { error: { code: "23505" } };
+          keys.add(uid);
+        }
         if (table !== "subscribers") return { error: null };
         insert(payload);
         return query;
@@ -58,7 +70,9 @@ function mockData(existing: boolean, permission: boolean, race = false) {
       update,
       single: async () => race ? { error: { code: "23505" } } : { data: saved },
       maybeSingle: async () => {
-        if (table === "widgets") return { data: widget };
+        if (table === "widget_submissions") return { data: keys.has(key) ? { id: key } : null };
+        if (table === "subscriber_list_memberships") return { data: member ? { id: 1 } : null };
+        if (table === "widgets") return { data: { ...widget, list_id: "list" } };
         if (table === "clients") return { data: null };
         if (columns === "consent_analytics_tracking") return { data: { consent_analytics_tracking: permission } };
         const found = existing || !first;
@@ -68,12 +82,12 @@ function mockData(existing: boolean, permission: boolean, race = false) {
     };
     return query;
   });
-  return { insert, update };
+  return { insert, update, writes };
 }
-function submit(analytics: unknown, displayed = true) {
+function submit(analytics: unknown, displayed = true, attempt_id?: string) {
   return POST(new NextRequest("https://test.invalid/api/public/forms/" + id + "/submit", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email: "sample@example.test", permission_version: version,
+    body: JSON.stringify({ attempt_id, email: "sample@example.test", permission_version: version,
       displayed_subscription: displayed, analytics_consent: analytics }),
   }), { params: Promise.resolve({ id }) });
 }
@@ -81,6 +95,37 @@ describe("Capture Form submission permissions", () => {
   beforeEach(() => {
     mocks.from.mockReset();
     mocks.deliver.mockReset().mockResolvedValue({ sent: true });
+  });
+  it.each(["subscriber_list_memberships", "widget_submissions"])(
+    "stops before delivery and conversion on a failed %s write", async table => {
+      const db = mockData(true, true, false, table);
+      const res = await submit(true, true, id);
+      expect(res.status).toBe(503);
+      expect(await res.json()).not.toHaveProperty("download_url");
+      expect(mocks.deliver).not.toHaveBeenCalled();
+      expect(db.writes).not.toHaveBeenCalledWith("widget_events");
+      if (table === "subscriber_list_memberships") {
+        expect(db.writes).not.toHaveBeenCalledWith("widget_submissions");
+      }
+    });
+  it("acknowledges retries without repeating membership, conversion or delivery", async () => {
+    const db = mockData(true, true);
+    expect((await submit(true, true, id)).status).toBe(200);
+    const retry = await submit(true, true, id);
+    expect(await retry.json()).toEqual({ ok: true, replayed: true, download_url: null });
+    expect(db.writes.mock.calls.flat()).toEqual(["subscriber_list_memberships", "widget_submissions", "widget_events"]);
+    expect(mocks.deliver).toHaveBeenCalledTimes(1);
+  });
+  it("only delivers once for overlapping identical requests", async () => {
+    const db = mockData(true, true);
+    const replies = await Promise.all([submit(true, true, id), submit(true, true, id)]);
+    expect(replies.map(r => r.status)).toEqual([200, 200]);
+    expect(db.writes.mock.calls.flat().filter(t => t === "widget_events")).toHaveLength(1);
+    expect(mocks.deliver).toHaveBeenCalledTimes(1);
+  });
+  it("rejects malformed attempt IDs before database access", async () => {
+    expect((await submit(true, true, "bad")).status).toBe(400);
+    expect(mocks.from).not.toHaveBeenCalled();
   });
   it("records a new grant and uses the persisted choice for requested delivery", async () => {
     const db = mockData(false, true);
