@@ -11,6 +11,7 @@ import { getApiBaseUrl } from "@/lib/geo-utils";
 import { resolveBranding, BRANDING_COLUMNS } from "@/lib/branding";
 import { sendLeadMagnetEmail } from "@/lib/email/lead-magnet";
 import type { TablesUpdate } from "@/lib/database.types";
+import { newCapturePermission } from "@/lib/capture-permission";
 import { toE164 } from "@/lib/phone";
 
 const CORS_HEADERS = {
@@ -87,6 +88,9 @@ export async function POST(
     last_name?: string;
     phone?: string;
     sms_consent?: boolean;
+    analytics_consent?: boolean;
+    permission_version?: string;
+    displayed_subscription?: boolean;
     postal_code?: string;
     message?: string;
     browser_latitude?: number;
@@ -99,6 +103,11 @@ export async function POST(
     return NextResponse.json({ error: "Invalid request body" }, { status: 400, headers: CORS_HEADERS });
   }
 
+  if (!body || typeof body !== "object" ||
+      [body.email, body.first_name, body.last_name, body.phone, body.postal_code, body.message, body.turnstile_token]
+        .some(value => value != null && typeof value !== "string")) {
+    return NextResponse.json({ error: "Invalid form fields." }, { status: 400, headers: CORS_HEADERS });
+  }
   const email = body.email?.trim().toLowerCase();
   if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     return NextResponse.json(
@@ -150,6 +159,13 @@ export async function POST(
   }
 
   const { workspace_id: workspaceId, list_id: listId, slug } = widget;
+  const subscribes = widget.subscribe_to_list === true;
+  // Avoid granting a different permission if the publisher edited the form while it was open.
+  if (body.permission_version !== undefined && (body.permission_version !== "capture-analytics-v1" ||
+      body.displayed_subscription !== subscribes || typeof body.analytics_consent !== "boolean")) {
+    return NextResponse.json({ error: "This form has changed. Refresh the page and try again." }, { status: 409, headers: CORS_HEADERS });
+  }
+  const permission = newCapturePermission(subscribes, body.analytics_consent, body.permission_version);
 
   /*
    * What this widget actually gives away.
@@ -201,7 +217,7 @@ export async function POST(
     contactGeo,
     coordinateSource: contactGeo.latitude != null && contactGeo.longitude != null && (locationSource === "ip_estimate" || locationSource === "browser_reported") ? locationSource : null,
     smsConsentGiven,
-    subscribesToList: widget.subscribe_to_list === true,
+    permission,
   });
 
   if (subscriberError || !subscriberId) {
@@ -288,7 +304,7 @@ export async function POST(
         .eq("id", workspaceId)
         .maybeSingle();
 
-      const { data: permission, error: permissionError } = await supabase
+      const { data: savedPermission, error: permissionError } = await supabase
         .from("subscribers")
         .select("consent_analytics_tracking")
         .eq("id", subscriberId)
@@ -296,7 +312,7 @@ export async function POST(
         .eq("suppressed", false)
         .maybeSingle();
       const result = await sendLeadMagnetEmail({
-        trackingAllowed: !permissionError && permission?.consent_analytics_tracking === true,
+        trackingAllowed: permission.consent_analytics_tracking && !permissionError && savedPermission?.consent_analytics_tracking === true,
         email,
         subscriberId,
         leadUrl: downloadUrl,
@@ -380,7 +396,7 @@ async function resolveSubscriber({
   contactGeo,
   coordinateSource,
   smsConsentGiven,
-  subscribesToList,
+  permission,
 }: {
   supabase: ReturnType<typeof getSupabaseClient>;
   workspaceId: string;
@@ -392,7 +408,7 @@ async function resolveSubscriber({
   contactGeo: Awaited<ReturnType<typeof resolveFormLocation>>["contact"];
   coordinateSource: "ip_estimate" | "browser_reported" | null;
   smsConsentGiven: boolean;
-  subscribesToList: boolean;
+  permission: ReturnType<typeof newCapturePermission>;
 }): Promise<{
   subscriberId: string | null;
   suppressed: boolean;
@@ -426,16 +442,7 @@ async function resolveSubscriber({
         sms_consented_at: smsConsentGiven ? new Date().toISOString() : null,
         postal_code: contactGeo.postal_code,
         confirmed: true, // widget signups are single opt-in by default
-        // Consent follows what the form actually asked for. A one-time lead magnet
-        // takes an address in exchange for a file and promises nothing further, so
-        // recording marketing consent there would assert something the visitor was
-        // never shown. Sending enforces this column as of migration 065, so the
-        // distinction is load-bearing rather than documentary.
-        consent_email_marketing: subscribesToList,
-        consent_version: "widget-2026",
-        consent_text: subscribesToList
-          ? "I agree to receive emails from this sender."
-          : "Requested a one-time download. No marketing consent given.",
+        ...permission,
         consented_at: new Date().toISOString(),
         country: contactGeo.country,
         region: contactGeo.region,

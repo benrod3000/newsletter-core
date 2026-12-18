@@ -8,6 +8,7 @@ type Subscriber = {
   suppressed_reason: string | null;
   suppressed_at: string | null;
   consent_email_marketing: boolean;
+  consent_analytics_tracking?: boolean;
 };
 const TOKEN = "22222222-2222-4222-8222-222222222222";
 const UNKNOWN = "33333333-3333-4333-8333-333333333333";
@@ -16,13 +17,13 @@ let rows: Subscriber[];
 let failOn: number | null;
 let missingOn: number | null;
 let calls: number;
-const writes: Array<{ payload: Partial<Subscriber>; token: string; nullTimestamp: boolean }> = [];
+const writes: Array<{ payload: Partial<Subscriber>; token: string; nullTimestamp: boolean | undefined }> = [];
 const remove = vi.fn();
 const from = vi.fn((table: string) => {
   expect(table).toBe("subscribers");
   let payload: Partial<Subscriber>;
   let token: string;
-  let nullTimestamp: boolean;
+  let nullTimestamp: boolean | undefined;
   const q = {
     delete: remove,
     update: (value: Partial<Subscriber>) => { payload = value; return q; },
@@ -48,7 +49,7 @@ const from = vi.fn((table: string) => {
       if (calls === failOn) return { data: null, error: { message: "unavailable" } };
       if (calls === missingOn) return { data: null, error: null };
       const matches = rows.filter(row => row.unsubscribe_token.toLowerCase() === token.toLowerCase()
-        && (row.suppressed_at === null) === nullTimestamp);
+        && (nullTimestamp === undefined || (row.suppressed_at === null) === nullTimestamp));
       for (const row of matches) Object.assign(row, payload);
       return { data: matches.map(row => ({ id: row.id })), error: null };
     },
@@ -81,6 +82,7 @@ describe("token unsubscribe", () => {
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, removed: true });
     expect(rows[0]).toMatchObject({ suppressed: true, suppressed_reason: "unsubscribe", consent_email_marketing: false });
+    expect(rows[0].consent_analytics_tracking).toBe(false);
     expect(Date.parse(rows[0].suppressed_at!)).not.toBeNaN();
     expect(rows[1]).toEqual(untouched);
     expect(writes).toHaveLength(1);
@@ -140,5 +142,36 @@ describe("token unsubscribe", () => {
     rows[0].suppressed_at = ORIGINAL;
     missingOn = attempt;
     expect((await POST(oneClick(TOKEN))).status).toBe(500);
+  });
+});
+
+function trackingRequest(token: string, action = "disable_tracking") {
+  return { url: "https://example.invalid/api/unsubscribe", json: async () => ({ action, tracking_token: token }) } as unknown as NextRequest;
+}
+
+describe("independent analytics withdrawal", () => {
+  it("changes only tracking for the matching contact and supports repeats", async () => {
+    rows[0].consent_analytics_tracking = true;
+    const before = { ...rows[0] };
+    const other = { ...rows[1] };
+    for (let i = 0; i < 2; i++) {
+      const response = await POST(trackingRequest(TOKEN));
+      expect(await response.json()).toEqual({ tracking_disabled: true });
+      expect(rows[0]).toEqual({ ...before, consent_analytics_tracking: false });
+      expect(rows[1]).toEqual(other);
+    }
+  });
+  it("rejects unknown actions without unsubscribing", async () => {
+    expect((await POST(trackingRequest(TOKEN, "unknown"))).status).toBe(400);
+    expect(writes).toHaveLength(0);
+  });
+  it("rejects an invalid or unknown token without reporting success", async () => {
+    expect((await POST(trackingRequest("oops"))).status).toBe(400);
+    expect((await POST(trackingRequest("44444444-4444-4444-8444-444444444444"))).status).toBe(404);
+  });
+  it("fails closed on database errors", async () => {
+    failOn = 1;
+    expect((await POST(trackingRequest(TOKEN))).status).toBe(500);
+    expect(rows[0].suppressed).toBe(false);
   });
 });
