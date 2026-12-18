@@ -3,76 +3,51 @@ import { getSupabaseClient } from "@/lib/supabase";
 import { logError } from "@/lib/logger";
 
 /**
- * Unsubscribe by token.
+ * An explicit opt-out must persist even when the contact was suppressed before.
+ * Never delete an unsubscribe record or infer successful withdrawal from token
+ * existence. The unique token scopes both conditional writes.
  *
- * This used to `DELETE` the subscriber row. That looked like the most complete
- * possible honouring of an opt-out and was the opposite:
- *
- * - **The opt-out did not survive.** With the row gone, nothing recorded that the
- *   address had ever objected, so the next CSV import or widget submission
- *   created a fresh row with no suppression and the address was mailed again.
- *   CAN-SPAM requires an opt-out to keep being honoured, so a suppression record
- *   has to outlive the subscription.
- * - **`subscribers.suppressed` had no writer.** The column, plus
- *   `suppressed_reason` and `suppressed_at`, already existed, and the widget
- *   submit path already *reads* `suppressed` to avoid mailing someone who opted
- *   out. That guard could never fire, because the row it would have matched was
- *   deleted.
- * - **It destroyed history.** `campaign_events` and `subscriber_notes` hang off
- *   the subscriber, so every open, click and note went with it, silently
- *   rewriting past analytics.
- *
- * Setting the flag is safe for sending because `campaign_audience()` - the single
- * SQL definition shared by `count_campaign_recipients()` and
- * `enqueue_campaign_recipients()` - already filters `suppressed = false`. Verified
- * against the live schema before this change: suppressing excludes from both the
- * count shown to the operator and the recipients actually enqueued.
- *
- * A subscriber who wants their data erased has a separate path: the GDPR delete
- * in the dashboard, which is a deliberate erasure rather than a side effect of
- * clicking "unsubscribe" in a footer.
+ * A first suppression records its timestamp. For existing timestamps the second
+ * update intentionally leaves that column alone (including on repeated requests).
+ * Explicit unsubscribe takes priority over the earlier suppression reason so it
+ * remains recognizable as an opt-out. Provider event history is not modified.
  */
 async function unsubscribeByToken(token: string): Promise<boolean> {
-  if (!/^[0-9a-f-]{36}$/.test(token)) return false;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token)) return false;
   const supabase = getSupabaseClient();
+  const withdrawal = {
+    suppressed: true,
+    suppressed_reason: "unsubscribe",
+    consent_email_marketing: false,
+  };
 
-  // Idempotent: an already-suppressed row matches and is simply rewritten, so a
-  // mail client fetching this URL twice is not an error. The original
-  // `suppressed_at` is preserved so the first objection stays on the record.
-  const { data, error } = await supabase
+  // Mutually exclusive timestamp predicates keep the first recorded suppression
+  // time even if a provider event or another unsubscribe wins the row lock.
+  const first = await supabase
     .from("subscribers")
-    .update({
-      suppressed: true,
-      suppressed_reason: "unsubscribe",
-      suppressed_at: new Date().toISOString(),
-      consent_email_marketing: false,
-    })
+    .update({ ...withdrawal, suppressed_at: new Date().toISOString() })
     .eq("unsubscribe_token", token)
     .is("suppressed_at", null)
     .select("id");
-
-  if (error) {
-    logError(error, { route: "unsubscribe" });
+  if (first.error || !Array.isArray(first.data)) {
+    logError(first.error ?? new Error("Missing unsubscribe update result"), { route: "unsubscribe" });
     throw new Error("Could not record unsubscribe");
   }
+  if (first.data.length === 1) return true;
+  if (first.data.length > 1) throw new Error("Unexpected unsubscribe update count");
 
-  if ((data?.length ?? 0) > 0) return true;
-
-  // No row updated: either the token is unknown, or it was already suppressed by
-  // an earlier click. Those must not be reported the same way - the second is a
-  // success from the visitor's point of view.
-  const { data: existing, error: readError } = await supabase
+  const alreadyTimed = await supabase
     .from("subscribers")
-    .select("id")
+    .update(withdrawal)
     .eq("unsubscribe_token", token)
-    .maybeSingle();
-
-  if (readError) {
-    logError(readError, { route: "unsubscribe.recheck" });
-    throw new Error("Could not verify unsubscribe");
+    .not("suppressed_at", "is", null)
+    .select("id");
+  if (alreadyTimed.error || !Array.isArray(alreadyTimed.data)) {
+    logError(alreadyTimed.error ?? new Error("Missing unsubscribe update result"), { route: "unsubscribe.recheck" });
+    throw new Error("Could not record unsubscribe");
   }
-
-  return Boolean(existing);
+  if (alreadyTimed.data.length > 1) throw new Error("Unexpected unsubscribe update count");
+  return alreadyTimed.data.length === 1;
 }
 
 // One-click unsubscribe per RFC 8058 / Gmail+Yahoo requirement.

@@ -1,169 +1,144 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { NextRequest } from "next/server";
 
-/**
- * Unsubscribe must suppress, never delete.
- *
- * The route used to `DELETE` the subscriber row. That destroyed the only record
- * that the address had objected, so a later CSV import or widget submission
- * recreated it unsuppressed and it was mailed again - and it took every
- * `campaign_event` and note for that person with it.
- *
- * The property under test is narrow and legal: what reaches the database is an
- * update setting `suppressed`, and no delete is issued. It is asserted at the
- * query-builder level because the alternative - trusting a comment - is what let
- * the original behaviour survive this long.
- */
-
-const chain = {
-  update: vi.fn(),
-  delete: vi.fn(),
-  eq: vi.fn(),
-  is: vi.fn(),
-  select: vi.fn(),
-  maybeSingle: vi.fn(),
+type Subscriber = {
+  id: string;
+  unsubscribe_token: string;
+  suppressed: boolean;
+  suppressed_reason: string | null;
+  suppressed_at: string | null;
+  consent_email_marketing: boolean;
 };
-
-vi.mock("@/lib/supabase", () => ({
-  getSupabaseClient: () => ({ from: () => chain }),
-}));
-
+const TOKEN = "22222222-2222-4222-8222-222222222222";
+const UNKNOWN = "33333333-3333-4333-8333-333333333333";
+const ORIGINAL = "2026-12-01T15:00:00.000Z";
+let rows: Subscriber[];
+let failOn: number | null;
+let missingOn: number | null;
+let calls: number;
+const writes: Array<{ payload: Partial<Subscriber>; token: string; nullTimestamp: boolean }> = [];
+const remove = vi.fn();
+const from = vi.fn((table: string) => {
+  expect(table).toBe("subscribers");
+  let payload: Partial<Subscriber>;
+  let token: string;
+  let nullTimestamp: boolean;
+  const q = {
+    delete: remove,
+    update: (value: Partial<Subscriber>) => { payload = value; return q; },
+    eq: (column: string, value: string) => {
+      expect(column).toBe("unsubscribe_token");
+      token = value;
+      return q;
+    },
+    is: (column: string, value: null) => {
+      expect([column, value]).toEqual(["suppressed_at", null]);
+      nullTimestamp = true;
+      return q;
+    },
+    not: (column: string, operator: string, value: null) => {
+      expect([column, operator, value]).toEqual(["suppressed_at", "is", null]);
+      nullTimestamp = false;
+      return q;
+    },
+    select: async (column: string) => {
+      expect(column).toBe("id");
+      calls++;
+      writes.push({ payload, token, nullTimestamp });
+      if (calls === failOn) return { data: null, error: { message: "unavailable" } };
+      if (calls === missingOn) return { data: null, error: null };
+      const matches = rows.filter(row => row.unsubscribe_token.toLowerCase() === token.toLowerCase()
+        && (row.suppressed_at === null) === nullTimestamp);
+      for (const row of matches) Object.assign(row, payload);
+      return { data: matches.map(row => ({ id: row.id })), error: null };
+    },
+  };
+  return q;
+});
+vi.mock("@/lib/supabase", () => ({ getSupabaseClient: () => ({ from }) }));
 vi.mock("@/lib/logger", () => ({ logError: vi.fn(), logInfo: vi.fn() }));
-
 const { POST } = await import("../../../app/api/unsubscribe/route");
 
-const TOKEN = "22222222-2222-4222-8222-222222222222";
-
-/**
- * `.select()` is terminal on the update chain (`update().eq().is().select()`)
- * but chainable on the re-read (`select().eq().maybeSingle()`), so it returns
- * something that is both awaitable and still carries `.eq()`.
- */
-function updateMatches(rows: Array<{ id: string }>) {
-  chain.update.mockReturnValue(chain);
-  chain.eq.mockReturnValue(chain);
-  chain.is.mockReturnValue(chain);
-  chain.select.mockImplementation(() =>
-    Object.assign(Promise.resolve({ data: rows, error: null }), { eq: () => chain })
-  );
+function body(token: unknown) {
+  return { url: "https://example.invalid/api/unsubscribe", json: async () => ({ token }) } as unknown as NextRequest;
 }
-
-function existingRow(row: { id: string } | null) {
-  chain.maybeSingle.mockResolvedValue({ data: row, error: null });
+function oneClick(token: string) {
+  return { url: "https://example.invalid/api/unsubscribe?token=" + encodeURIComponent(token) } as unknown as NextRequest;
 }
-
-function postWithQuery(token: string) {
-  return { url: `https://example.com/api/unsubscribe?token=${token}` } as unknown as NextRequest;
-}
-
-function postWithBody(token: unknown) {
-  return {
-    url: "https://example.com/api/unsubscribe",
-    json: async () => ({ token }),
-  } as unknown as NextRequest;
-}
-
 beforeEach(() => {
-  Object.values(chain).forEach((fn) => fn.mockReset());
+  rows = [
+    { id: "one", unsubscribe_token: TOKEN, suppressed: false, suppressed_reason: null, suppressed_at: null, consent_email_marketing: true },
+    { id: "other", unsubscribe_token: UNKNOWN, suppressed: false, suppressed_reason: null, suppressed_at: null, consent_email_marketing: true },
+  ];
+  failOn = null; missingOn = null; calls = 0; writes.length = 0;
+  vi.clearAllMocks();
 });
 
-describe("unsubscribe", () => {
-  it("suppresses rather than deleting", async () => {
-    updateMatches([{ id: "sub-1" }]);
-    const res = await POST(postWithBody(TOKEN));
-
+describe("token unsubscribe", () => {
+  it("suppresses and withdraws marketing consent without deleting or modifying another contact", async () => {
+    const untouched = { ...rows[1] };
+    const res = await POST(body(TOKEN));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, removed: true });
-
-    // The whole point: no delete reaches the database.
-    expect(chain.delete).not.toHaveBeenCalled();
-    expect(chain.update).toHaveBeenCalledTimes(1);
-
-    const payload = chain.update.mock.calls[0][0];
-    expect(payload.suppressed).toBe(true);
-    expect(payload.suppressed_reason).toBe("unsubscribe");
-    expect(typeof payload.suppressed_at).toBe("string");
-    // Consent is withdrawn at the same time, so a consent-gated send cannot
-    // reach them either.
-    expect(payload.consent_email_marketing).toBe(false);
+    expect(rows[0]).toMatchObject({ suppressed: true, suppressed_reason: "unsubscribe", consent_email_marketing: false });
+    expect(Date.parse(rows[0].suppressed_at!)).not.toBeNaN();
+    expect(rows[1]).toEqual(untouched);
+    expect(writes).toHaveLength(1);
+    expect(remove).not.toHaveBeenCalled();
   });
-
-  it("matches on the token", async () => {
-    updateMatches([{ id: "sub-1" }]);
-    await POST(postWithBody(TOKEN));
-    expect(chain.eq).toHaveBeenCalledWith("unsubscribe_token", TOKEN);
-  });
-
-  it("treats a second click as success without rewriting the first objection", async () => {
-    // Nothing to update because suppressed_at is already set; the row still
-    // exists, so the visitor is correctly told they are unsubscribed.
-    updateMatches([]);
-    existingRow({ id: "sub-1" });
-
-    const res = await POST(postWithBody(TOKEN));
-    expect(await res.json()).toEqual({ ok: true, removed: true });
-    expect(chain.is).toHaveBeenCalledWith("suppressed_at", null);
-  });
-
-  it("reports an unknown token as not removed", async () => {
-    updateMatches([]);
-    existingRow(null);
-
-    const res = await POST(postWithBody(TOKEN));
-    expect(await res.json()).toEqual({ ok: true, removed: false });
-  });
-
-  it("rejects a malformed token without touching the database", async () => {
-    const res = await POST(postWithBody("not-a-uuid"));
-    expect(await res.json()).toEqual({ ok: true, removed: false });
-    expect(chain.update).not.toHaveBeenCalled();
-    expect(chain.delete).not.toHaveBeenCalled();
-  });
-
-  it("rejects a missing token", async () => {
-    const res = await POST(postWithBody(undefined));
-    expect(res.status).toBe(400);
-  });
-
-  it("answers one-click POSTs with 200 and no body, per RFC 8058", async () => {
-    // Gmail and Yahoo POST this URL directly from the List-Unsubscribe header.
-    updateMatches([{ id: "sub-1" }]);
-    const res = await POST(postWithQuery(TOKEN));
-
+  it("records a prior bounce recipient's explicit opt-out without resetting suppression time", async () => {
+    Object.assign(rows[0], { suppressed: true, suppressed_reason: "bounce", suppressed_at: ORIGINAL });
+    const res = await POST(oneClick(TOKEN));
     expect(res.status).toBe(200);
-    expect(chain.update).toHaveBeenCalledTimes(1);
-    expect(chain.delete).not.toHaveBeenCalled();
+    expect(await res.text()).toBe("");
+    expect(rows[0]).toMatchObject({ suppressed: true, suppressed_reason: "unsubscribe", suppressed_at: ORIGINAL, consent_email_marketing: false });
+    expect(writes).toHaveLength(2);
+    expect(writes[1].payload).not.toHaveProperty("suppressed_at");
+    expect(remove).not.toHaveBeenCalled();
   });
-});
-
-describe("unsubscribe failure responses", () => {
-  it("returns 500 for a failed one-click update", async () => {
-    updateMatches([]);
-    chain.select.mockResolvedValue({ data: null, error: { message: "database unavailable" } });
-    expect((await POST(postWithQuery(TOKEN))).status).toBe(500);
+  it("repairs suppression on an eligible row with a stale timestamp", async () => {
+    rows[0].suppressed_at = ORIGINAL;
+    const res = await POST(body(TOKEN));
+    expect(await res.json()).toEqual({ ok: true, removed: true });
+    expect(rows[0]).toMatchObject({ suppressed: true, suppressed_reason: "unsubscribe", suppressed_at: ORIGINAL, consent_email_marketing: false });
   });
-
-  it("returns 500 for a failed legacy update", async () => {
-    updateMatches([]);
-    chain.select.mockResolvedValue({ data: null, error: { message: "database unavailable" } });
-    expect((await POST(postWithBody(TOKEN))).status).toBe(500);
+  it("is idempotent, preserving the timestamp through a repeated click", async () => {
+    await POST(body(TOKEN));
+    const timestamp = rows[0].suppressed_at;
+    const res = await POST(oneClick(TOKEN));
+    expect(res.status).toBe(200);
+    expect(rows[0].suppressed_at).toBe(timestamp);
+    expect(rows[0].consent_email_marketing).toBe(false);
   });
-
-  it("returns 500 when the suppression recheck fails", async () => {
-    updateMatches([]);
-    chain.maybeSingle.mockResolvedValue({ data: null, error: { message: "database unavailable" } });
-    expect((await POST(postWithQuery(TOKEN))).status).toBe(500);
+  it("does not treat an unknown token as success on either path", async () => {
+    rows = [];
+    expect((await POST(oneClick(TOKEN))).status).toBe(404);
+    expect(await (await POST(body(TOKEN))).json()).toEqual({ ok: true, removed: false });
   });
-
-  it("returns 404 for an unknown one-click token", async () => {
-    updateMatches([]);
-    existingRow(null);
-    expect((await POST(postWithQuery(TOKEN))).status).toBe(404);
+  it("rejects malformed tokens without touching the database", async () => {
+    expect((await POST(oneClick("x"))).status).toBe(404);
+    expect(await (await POST(body("22222222-2222-2222-2222-22222222222-"))).json()).toEqual({ ok: true, removed: false });
+    expect(from).not.toHaveBeenCalled();
   });
-
-  it("returns 200 for an already suppressed one-click token", async () => {
-    updateMatches([]);
-    existingRow({ id: "sub-1" });
-    expect((await POST(postWithQuery(TOKEN))).status).toBe(200);
+  it("rejects missing body token", async () => {
+    expect((await POST(body(undefined))).status).toBe(400);
+    expect(from).not.toHaveBeenCalled();
+  });
+  it.each([1, 2])("fails closed on a database error in update %s", async (attempt) => {
+    Object.assign(rows[0], { suppressed: true, suppressed_reason: "bounce", suppressed_at: ORIGINAL });
+    failOn = attempt;
+    expect((await POST(oneClick(TOKEN))).status).toBe(500);
+    expect(rows[0].consent_email_marketing).toBe(true);
+  });
+  it("returns a JSON error on a failed fallback write instead of token-existence success", async () => {
+    rows[0].suppressed_at = ORIGINAL;
+    failOn = 2;
+    expect((await POST(body(TOKEN))).status).toBe(500);
+    expect(rows[0].suppressed).toBe(false);
+  });
+  it.each([1, 2])("treats missing result from update %s as a failure", async (attempt) => {
+    rows[0].suppressed_at = ORIGINAL;
+    missingOn = attempt;
+    expect((await POST(oneClick(TOKEN))).status).toBe(500);
   });
 });
