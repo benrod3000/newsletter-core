@@ -1,4 +1,5 @@
 import { countCohortEngagement, type EngagementEvent } from "@/lib/analytics-engagement";
+import { currentEmailCoverage } from "@/lib/current-email-coverage";
 import { fetchAllRows } from "@/lib/paginate";
 import { withWorkspace } from "@/lib/with-workspace";
 import { apiSuccess, apiInternalError } from "@/lib/api-response";
@@ -70,20 +71,7 @@ export const GET = withWorkspace<{ workspaceId: string }>(
       return apiInternalError("Failed to compute subscriber count");
     }
 
-    // Same eligibility predicates as the confirmed email audience in
-    // campaign_audience (migration 074). This is permission to contact, not a
-    // promise of inbox delivery or a campaign-specific recipient count.
-    const { count: reachableEmailCount, error: reachabilityError } = await supabase
-      .from("subscribers")
-      .select("id", { count: "exact", head: true })
-      .eq("workspace_id", workspaceId)
-      .eq("confirmed", true)
-      .eq("suppressed", false)
-      .eq("consent_email_marketing", true)
-      .not("email", "is", null)
-      .neq("email", "");
-
-    if (reachabilityError) console.error("Analytics email reachability count error:", reachabilityError);
+    const coverage = await currentEmailCoverage(supabase, workspaceId);
 
     const { count: locatedCount, error: locationError } = await supabase
       .from("subscribers").select("id", { count: "exact", head: true })
@@ -305,7 +293,8 @@ export const GET = withWorkspace<{ workspaceId: string }>(
 
     return apiSuccess({
       total_subscribers: totalSubscribers || 0,
-      reachable_email_subscribers: reachabilityError ? null : reachableEmailCount,
+      reachable_email_subscribers: coverage.eligible,
+      tracking_permitted_email_subscribers: coverage.permitted,
       located_subscribers: locationError ? null : locatedCount,
       email_messages_sent: currentSummary.email_messages_sent,
       recorded_unique_opens: currentSummary.recorded_unique_opens,

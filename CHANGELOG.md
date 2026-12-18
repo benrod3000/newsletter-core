@@ -4,6 +4,10 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 18, 2026
 
+### Current tracking permission coverage
+
+- Analytics includes the current count of email-eligible contacts with explicit tracking permission. Missing or inconsistent counts remain unavailable. Historical send denominators and recipient records are unchanged. No migration or backfill.
+
 ### Capture Form retention preview
 
 - Add owner-only, workspace-scoped counts for submissions older than 30, 90, 180 or 365 days. Count missing timestamps separately. No raw values, automatic expiration or deletion. The preview covers submission columns only. Counts are independent reads, not a transaction.
