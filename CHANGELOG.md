@@ -4,7 +4,12 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 17, 2026
 
-### Capture Form submission reliability (pending deployment)
+### Capture Form text permission
+
+- Respect the SMS switch on public forms. Reject stale or implicit grants before contact writes. For new contacts, require the explicit checkbox version, a configured phone field and a normalized phone. Preserve existing choices on repeat submissions and conditionally fill missing unconsented numbers. No migration or historical repair. This does not verify phone ownership or enable sending.
+- Roll out the API before the matching form renderer. Refresh cached forms if text choices are rejected.
+
+### Capture Form submission reliability (#52)
 
 - Stop before delivery and conversion when required membership or submission persistence fails. Same-attempt retries use a scoped submission UUID. Only the insert winner initiates delivery. No schema change. Deploy the API first.
 - Contact and membership changes can precede a failed response write. Delivery and analytics remain best effort after persistence. A replay acknowledges storage only. Older clients without an attempt ID retain their existing retry semantics.

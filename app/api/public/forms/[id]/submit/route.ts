@@ -13,6 +13,7 @@ import { resolveBranding, BRANDING_COLUMNS } from "@/lib/branding";
 import { sendLeadMagnetEmail } from "@/lib/email/lead-magnet";
 import type { TablesUpdate } from "@/lib/database.types";
 import { newCapturePermission } from "@/lib/capture-permission";
+import { smsEnabled } from "@/lib/features";
 import { toE164 } from "@/lib/phone";
 
 const CORS_HEADERS = {
@@ -90,6 +91,7 @@ export async function POST(
     last_name?: string;
     phone?: string;
     sms_consent?: boolean;
+    sms_notice?: string;
     analytics_consent?: boolean;
     permission_version?: string;
     displayed_subscription?: boolean;
@@ -141,7 +143,7 @@ export async function POST(
   // delivering rather than "your download".
   const { data: widget, error: widgetError } = await supabase
     .from("widgets")
-    .select("id, workspace_id, slug, list_id, download_url, asset_id, is_active, type, name, headline, email_subject, email_body, email_heading, subscribe_to_list, collect_location, assets(public_url)")
+    .select("id, workspace_id, slug, list_id, fields, download_url, asset_id, is_active, type, name, headline, email_subject, email_body, email_heading, subscribe_to_list, collect_location, assets(public_url)")
     .eq("id", id)
     .maybeSingle();
 
@@ -207,7 +209,19 @@ export async function POST(
     ? ipContext?.location?.country ?? null : null;
   const finalPhone = toE164(body.phone, phoneCountry);
   const finalMessage = body.message?.trim().slice(0, 2000) || null;
-  const smsConsentGiven = body.sms_consent === true;
+  // Older SMS-list embeds inferred consent from the form type. Require a
+  // separate affirmative choice, a displayed phone field and a usable number.
+  const phoneField = (widget.fields as { phone?: { required?: boolean } } | null)?.phone;
+  const smsConsentGiven = body.sms_consent === true && body.sms_notice === "sms-checkbox-v1"
+    && smsEnabled() && phoneField?.required === true && finalPhone !== null;
+  if (widget.type === "sms_list" && !smsEnabled()) {
+    return NextResponse.json({ error: "Text signups are currently unavailable." },
+      { status: 503, headers: CORS_HEADERS });
+  }
+  if (!smsConsentGiven && (widget.type === "sms_list" || body.sms_consent === true)) {
+    return NextResponse.json({ error: "Refresh the form and check your phone number and text preference." },
+      { status: 400, headers: CORS_HEADERS });
+  }
 
   // Use the existing submission primary key as the delivery gate. Never let
   // an anonymous client choose a raw database ID or collide across forms.
@@ -545,13 +559,15 @@ async function resolveSubscriber({
 
   if (finalFirstName && !current.first_name) updates.first_name = finalFirstName;
   if (finalLastName && !current.last_name) updates.last_name = finalLastName;
-  if (finalPhone && !current.phone_number) updates.phone_number = finalPhone;
-
-  // Granting consent is recorded; the absence of a tick is not treated as
-  // withdrawal.
-  if (smsConsentGiven && !current.sms_consent) {
-    updates.sms_consent = true;
-    updates.sms_consented_at = new Date().toISOString();
+  // An email match alone does not authorize replacing a phone or reversing
+  // STOP. Only fill a blank, unconsented phone, even if another writer races.
+  if (finalPhone && current.phone_number == null && !current.sms_consent && !current.suppressed) {
+    const { error } = await supabase.from("subscribers")
+      .update({ phone_number: finalPhone })
+      .eq("workspace_id", workspaceId).eq("id", current.id)
+      .is("phone_number", null).eq("suppressed", false)
+      .or("sms_consent.is.null,sms_consent.eq.false");
+    if (error) logError(error, { route: "public.forms.submit.phone", subscriberId: current.id });
   }
 
   // Compare-and-set the location independently of names/consent. A concurrent
