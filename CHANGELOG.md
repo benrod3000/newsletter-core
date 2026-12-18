@@ -26,10 +26,14 @@ Verified production merge SHAs: backend `150101c88b12c92d92d7bdbe64ebfe9651474fa
 
 Production merge SHAs `f933a3050e52835d6aee3dfe6bf6a8bfb3f798dd` (backend) and `85a7b2d4a5ed3a533aaa555ed0a117712bf6810f` (frontend) both READY with their usual aliases. All CI/changelog, 652 backend and 307 frontend tests, backend full-schema and delivery database checks passed. Public changelog rendered "Clearer scheduling and opt-out safeguards." Initial deployment-specific 15-minute error/fatal scans returned no groups; low traffic limits assurance. No live unsubscribe, send, deletion or migration. Provider-side suppression, legacy signup/confirmation, raw IP and detached-submission retention and atomic erasure remain launch gates, documented in frontend audit PR #57.
 
-### Pending verification and rollout
+### Verified production release (backend #48, frontend #61)
 
 - Retire the legacy signup page, outbound confirmation helper and third-party IP lookup. Older confirmation links require a deliberate action with current marketing consent and suppression checks. The result page no longer forwards download parameters. Public web copies of sent broadcasts use generic content without recipient lookups.
 - Gate new broadcast trackers and Capture Form download attribution on analytics permission. Require signed attribution and recheck consent and campaign workspace before recording. Old unsigned HTTP(S) links continue to navigate without adding events. Clicks no longer update saved contact locations. Counts may decrease, including claimed offers. No new schema, migration, history deletion or real email test. Legacy redirects, replay, concurrent open deduplication and the interval between permission checks and writes remain limitations.
+
+The owner approved backend #48 and frontend #61 subject to CI. Backend `d07f77e55eb5e5c487a03ca5b880dc3aaaeb54e5` and frontend `5afddd7986ff7c11707bb38fce16d47e8544488a` reached Vercel READY with production aliases. CI passed 666 backend tests in 87 suites and 307 frontend tests in 54 suites, builds, lint, type checks, both changelog checks and backend schema and delivery database checks. Browser verification showed the retired signup notice and both new public changelog entries. Initial deployment-specific error and fatal log queries returned no groups. This is a short observation window. No live email, contact mutation, migration or historical cleanup was performed during verification.
+
+### Pending verification and rollout
 
 
 
