@@ -48,7 +48,7 @@ export async function GET(
     // One string literal, not a concatenation: supabase-js infers the row type
     // from the literal, and splitting it across a `+` collapses the result to
     // GenericStringError.
-    .select("id, workspace_id, headline, description, download_url, button_text, success_message, placeholder, is_active, type, fields, styles, size, collect_location")
+    .select("id, workspace_id, headline, description, download_url, button_text, success_message, placeholder, is_active, type, fields, styles, size, collect_location, subscribe_to_list")
     .eq("id", id)
     .maybeSingle();
 

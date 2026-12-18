@@ -19,6 +19,7 @@ async function unsubscribeByToken(token: string): Promise<boolean> {
     suppressed: true,
     suppressed_reason: "unsubscribe",
     consent_email_marketing: false,
+    consent_analytics_tracking: false,
   };
 
   // Mutually exclusive timestamp predicates keep the first recorded suppression
@@ -70,10 +71,25 @@ export async function POST(req: NextRequest) {
   // Legacy path: token in JSON body (used by the unsubscribe page form)
   try {
     const body = await req.json().catch(() => null);
-    if (!body || typeof body.token !== "string") {
+    if (!body || typeof body !== "object") {
       return NextResponse.json({ error: "Invalid request." }, { status: 400 });
     }
 
+    if (body.action === "disable_tracking") {
+      if (typeof body.tracking_token !== "string" || body.token !== undefined) return NextResponse.json({ error: "Invalid request." }, { status: 400 });
+      const token = body.tracking_token.trim();
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token)) {
+        return NextResponse.json({ error: "Invalid link." }, { status: 400 });
+      }
+      const { data, error } = await getSupabaseClient().from("subscribers")
+        .update({ consent_analytics_tracking: false })
+        .eq("unsubscribe_token", token)
+        .select("id");
+      if (error || !Array.isArray(data) || data.length > 1) throw new Error("Tracking withdrawal failed");
+      if (data.length !== 1) return NextResponse.json({ error: "Invalid link." }, { status: 404 });
+      return NextResponse.json({ tracking_disabled: true });
+    }
+    if (body.action !== undefined || typeof body.token !== "string" || body.tracking_token !== undefined) return NextResponse.json({ error: "Invalid action." }, { status: 400 });
     const removed = await unsubscribeByToken(body.token.trim());
     return NextResponse.json({ ok: true, removed }, { status: 200 });
   } catch (err) {
