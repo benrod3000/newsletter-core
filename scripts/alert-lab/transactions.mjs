@@ -128,7 +128,20 @@ async function grant(shop, installation, workspace='label', owner=true, seconds=
     [token,shop,installation,workspace,owner,seconds])
   return token
 }
-async function manage(session, action, client=pool) {
+async function manage(session,action) {
+  const db=await pool.connect()
+  try {
+    await db.query('begin')
+    await db.query('select pg_advisory_xact_lock(hashtextextended(shop,0)) from alert_lab.grant_fixture where session_id=$1',[session])
+    const result=await changeConnection(session,action,db)
+    await db.query('commit')
+    return result
+  } catch(error) {
+    await db.query('rollback')
+    throw error
+  } finally { db.release() }
+}
+async function changeConnection(session, action, client) {
   if (!['link','disconnect'].includes(action)) return false
   const operation = action === 'link'
     ? 'insert into alert_lab.connection(shop,installation,workspace) select shop,installation,workspace from authorized on conflict do nothing'
@@ -242,6 +255,7 @@ async function receive(context, message, inject=false) {
   const db=await pool.connect()
   try {
     await db.query('begin')
+    await db.query('select pg_advisory_xact_lock(hashtextextended($1,0))',[context.shop])
     const values=[delivery,context.shop,context.installation,topic,digest.toString('hex')]
     const claim=await db.query("insert into alert_lab.inbox(delivery,shop,installation,topic,digest,outcome) values ($1,$2,$3,$4,$5,'review') on conflict do nothing",values)
     if (claim.rowCount && topic.startsWith('customers/')) {
@@ -408,4 +422,81 @@ test('failed audit rolls back, parallel retries remove once and preserve withdra
   assert.deepEqual(await counts(1),{fans:1,attempts:1})
   assert.equal((await pool.query('select state from alert_lab.permission where shop=$1 and email=$2',[hookShop,email])).rows[0].state,'withdrawn')
   assert.equal((await pool.query('select 1 from alert_lab.case_audit where delivery=$1',[delivery])).rowCount,1)
+})
+
+// Disposable preference cleanup only. The reviewer and retention gate are
+// simulated. The shop-level lock must also be taken by link and webhook paths.
+async function cleanup(delivery,approved=false,fail=false) {
+  const db=await pool.connect()
+  try {
+    await db.query('begin')
+    const hold=async status=>{await db.query('rollback');return status}
+    await db.query('select pg_advisory_xact_lock(hashtextextended(shop,0)) from alert_lab.inbox where delivery=$1',[delivery])
+    const row=(await db.query("select * from alert_lab.inbox where delivery=$1 and topic='shop/redact' for update",[delivery])).rows[0]
+    if (!row || !approved) return await hold('review')
+    if (row.outcome!=='review') return await hold('already-processed')
+    const scope=[row.shop,row.installation]
+    const connections=(await db.query('select * from alert_lab.connection where shop=$1 for update',[row.shop])).rows
+    const target=connections.find(c=>c.installation===row.installation)
+    if (!target || connections.some(c=>c.active)) return await hold('review')
+    const pending=await db.query("select 1 from alert_lab.inbox where shop=$1 and installation=$2 and topic like 'customers/%' and outcome='review'",scope)
+    if (pending.rowCount) return await hold('review')
+    const ids=(await db.query(`select id from alert_lab.binding where config->>'shop'=$1 and
+      config->>'installation'=$2 and config->>'workspace'=$3 order by id for update`,[...scope,target.workspace])).rows.map(r=>r.id)
+    if (!ids.length) return await hold('review')
+    await db.query('delete from alert_lab.receipt where binding=any($1::integer[])',[ids])
+    const removed=await db.query('delete from alert_lab.preference where binding=any($1::integer[])',[ids])
+    if (fail) throw Error('cleanup audit unavailable')
+    await db.query("insert into alert_lab.case_audit(delivery,result,affected) values ($1,'shop-preferences-removed',$2)",[delivery,removed.rowCount])
+    await db.query("update alert_lab.inbox set outcome='shop-preferences-removed' where delivery=$1",[delivery])
+    await db.query('commit')
+    return 'removed'
+  } catch(error) {
+    await db.query('rollback')
+    throw error
+  } finally { db.release() }
+}
+
+async function cleanupFixture(id) {
+  const shop='lab'+id+'.myshopify.com'
+  const context={shop,shopId:id,installation:'one'}
+  await seed(id,shop)
+  const owner=await grant(shop,'one')
+  assert.equal(await manage(owner,'link'),true)
+  assert.equal(await storefront(proxy(shop),{id,product:'tee',form:'form'+id}),'save')
+  const data={shop_id:id,shop_domain:shop}
+  const msg=event('shop/redact',data)
+  assert.equal(await receive(context,msg),'review')
+  return {context,data,owner,shop,delivery:msg.delivery}
+}
+
+test('redaction waits for disconnect and holds after reinstall',async()=>{
+  const {owner,shop,delivery}=await cleanupFixture(11)
+  assert.equal(await cleanup(delivery,true),'review')
+  assert.equal(await manage(owner,'disconnect'),true)
+  assert.equal(await manage(await grant(shop,'two'),'link'),true)
+  assert.equal(await cleanup(delivery,true),'review')
+  assert.deepEqual(await counts(11),{fans:1,attempts:1})
+})
+test('open customer review prevents losing requested records',async()=>{
+  const {owner,context,data,delivery}=await cleanupFixture(12)
+  await manage(owner,'disconnect')
+  await receive(context,event('customers/data_request',{...data,customer:{id:505}}))
+  assert.equal(await cleanup(delivery,true),'review')
+  assert.deepEqual(await counts(12),{fans:1,attempts:1})
+})
+test('approved cleanup rolls back on failure, runs once and preserves suppression',async()=>{
+  const {owner,shop,delivery}=await cleanupFixture(13)
+  await manage(owner,'disconnect')
+  await pool.query("update alert_lab.permission set state='withdrawn' where shop=$1",[shop])
+  assert.equal(await cleanup(delivery),'review')
+  await assert.rejects(cleanup(delivery,true,true),/cleanup audit unavailable/)
+  assert.deepEqual(await counts(13),{fans:1,attempts:1})
+  const results=await Promise.all(Array.from({length:5},()=>cleanup(delivery,true)))
+  assert.equal(results.filter(r=>r==='removed').length,1)
+  assert.equal(results.filter(r=>r==='already-processed').length,4)
+  assert.deepEqual(await counts(13),{fans:0,attempts:0})
+  assert.deepEqual(await counts(12),{fans:1,attempts:1})
+  assert.equal((await pool.query('select state from alert_lab.permission where shop=$1',[shop])).rows[0].state,'withdrawn')
+  assert.equal((await pool.query('select affected from alert_lab.case_audit where delivery=$1',[delivery])).rows[0].affected,1)
 })
