@@ -2,6 +2,13 @@
 
 The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
 
+## December 18, 2026
+
+### Capture Form retention preview
+
+- Add owner-only, workspace-scoped counts for submissions older than 30, 90, 180 or 365 days. Count missing timestamps separately. No raw values, automatic expiration or deletion. The preview covers submission columns only. Counts are independent reads, not a transaction.
+- Release the API before the dashboard. No migration is needed.
+
 ## December 17, 2026
 
 ### Capture Form text permission
