@@ -1,3 +1,4 @@
+import { randomBytes, createHmac, timingSafeEqual } from 'node:crypto'
 import { test, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -23,11 +24,23 @@ async function counts(id) {
 
 // Serialize per binding for this experiment. Only synthetic data may use
 // plaintext keys. The preliminary decision derives keys and never writes.
-async function submit(id, input, failAt = '') {
+async function submit(id, input, failAt = '', context = null) {
   const db = await pool.connect()
   try {
     await db.query('begin')
     const binding = (await db.query('select config from alert_lab.binding where id=$1 for update',[id])).rows[0]?.config
+    if (context || binding?.shop.endsWith('.myshopify.com')) {
+      if (!context || !binding || context.shop!==binding.shop || context.product!==binding.product || context.form!==binding.form) {
+        await db.query('rollback')
+        return 'blocked'
+      }
+      const link = await db.query('select 1 from alert_lab.connection where shop=$1 and installation=$2 and workspace=$3 and active for share',
+        [context.shop,binding.installation,binding.workspace])
+      if (!link.rowCount) {
+        await db.query('rollback')
+        return 'blocked'
+      }
+    }
     const empty = { alerts:new Map(), attempts:new Map() }
     const probe = planAlert(binding,input,empty,()=>'clear',new Date())
     if (probe.status !== 'save') {
@@ -105,4 +118,97 @@ test('withdrawal committed during signup blocks retries and leaves another shop 
   assert.equal(await submit(6,{...body,attempt:crypto.randomUUID()}),'blocked')
   assert.equal(await submit(1,body),'replay')
   assert.deepEqual(await counts(6),{fans:1,attempts:1})
+})
+
+// Lab-only server context. The merchant session is an opaque fixture handle.
+// Production must verify Shopify identity, access and Veloce membership.
+async function grant(shop, installation, workspace='label', owner=true, seconds=60) {
+  const token = crypto.randomUUID()
+  await pool.query("insert into alert_lab.grant_fixture values ($1,$2,$3,$4,$5,now()+$6*interval '1 second',false)",
+    [token,shop,installation,workspace,owner,seconds])
+  return token
+}
+async function manage(session, action, client=pool) {
+  if (!['link','disconnect'].includes(action)) return false
+  const operation = action === 'link'
+    ? 'insert into alert_lab.connection(shop,installation,workspace) select shop,installation,workspace from authorized on conflict do nothing'
+    : 'update alert_lab.connection c set active=false from authorized a where c.shop=a.shop and c.installation=a.installation and c.workspace=a.workspace and c.active'
+  const result = await client.query(
+    'with authorized as (select * from alert_lab.grant_fixture where session_id=$1 and owner and not revoked and expires>clock_timestamp() for share) '+operation,
+    [session])
+  return result.rowCount===1
+}
+
+const secret = randomBytes(32)
+function signature(params) {
+  const message = [...new Set(params.keys())].filter(k=>k!=='signature')
+    .map(k=>k+'='+params.getAll(k).join(',')).sort().join('')
+  return createHmac('sha256',secret).update(message).digest()
+}
+function proxy(shop, timestamp=Math.floor(Date.now()/1000)) {
+  const params = new URLSearchParams({ shop, timestamp:String(timestamp), path_prefix:'/apps/drops', logged_in_customer_id:'' })
+  params.set('signature',signature(params).toString('hex'))
+  return params
+}
+// Narrow synthetic proxy query. Signed shop context never grants admin access.
+function verifiedShop(params) {
+  const sig = params.get('signature') ?? ''
+  const time = params.get('timestamp') ?? ''
+  const shop = params.get('shop') ?? ''
+  if (params.size!==5 || !['signature','shop','timestamp','path_prefix','logged_in_customer_id'].every(k=>params.has(k))
+    || !/^[a-f0-9]{64}$/.test(sig) || !/^[0-9]{10}$/.test(time)
+    || Math.abs(Date.now()/1000-Number(time))>120 || !/^[a-z0-9-]+\.myshopify\.com$/.test(shop)
+    || !timingSafeEqual(signature(params),Buffer.from(sig,'hex'))) return null
+  return shop
+}
+const store = 'westbound.myshopify.com'
+const placement = { id:7, product:'tee', form:'form7' }
+function storefront(params, selection=placement, payload=body) {
+  const shop = verifiedShop(params)
+  return shop ? submit(selection.id,payload,'',{shop,product:selection.product,form:selection.form}) : 'blocked'
+}
+
+test('invalid, expired, revoked and non-owner sessions cannot link',async()=>{
+  assert.equal(await manage(crypto.randomUUID(),'link'),false)
+  assert.equal(await manage(await grant(store,'one','label',false),'link'),false)
+  assert.equal(await manage(await grant(store,'one','label',true,-60),'link'),false)
+  const revoked = await grant(store,'one')
+  await pool.query('update alert_lab.grant_fixture set revoked=true where session_id=$1',[revoked])
+  assert.equal(await manage(revoked,'link'),false)
+})
+test('simultaneous competing workspace claims produce one active link',async()=>{
+  const shop='other.myshopify.com'
+  const a=await grant(shop,'one'), b=await grant(shop,'two','another')
+  const results=await Promise.all([manage(a,'link'),manage(b,'link')])
+  assert.equal(results.filter(Boolean).length,1)
+  assert.equal(await manage(results[0]?b:a,'disconnect'),false)
+})
+test('only the signed shop and its linked product placement can save',async()=>{
+  await seed(7,store)
+  assert.equal(await storefront(proxy(store)),'blocked')
+  const owner=await grant(store,'one')
+  assert.equal(await manage(owner,'link'),true)
+  const altered=proxy('other.myshopify.com')
+  altered.set('shop',store)
+  const repeated=proxy(store)
+  repeated.append('shop',store)
+  for(const params of [altered,repeated,proxy(store,1700000000),proxy('other.myshopify.com')]) {
+    assert.equal(await storefront(params),'blocked')
+  }
+  for(const wrong of [{product:'vinyl'},{form:'form8'}]) {
+    assert.equal(await storefront(proxy(store),{...placement,...wrong}),'blocked')
+  }
+  assert.deepEqual(await counts(7),{fans:0,attempts:0})
+  assert.equal(await storefront(proxy(store)),'save')
+  assert.equal(await manage(owner,'disconnect'),true)
+  assert.equal(await storefront(proxy(store)),'blocked')
+  assert.equal(await manage(owner,'link'),false)
+  const next=await grant(store,'two')
+  assert.equal(await manage(next,'link'),true)
+  assert.equal(await manage(owner,'disconnect'),false)
+  assert.equal(await storefront(proxy(store)),'blocked')
+  await seed(8,store)
+  await pool.query("update alert_lab.binding set config=jsonb_set(config,'{installation}',to_jsonb('two'::text)) where id=8")
+  assert.equal(await storefront(proxy(store),{...placement,id:8,form:'form8'}),'save')
+  assert.deepEqual(await counts(7),{fans:1,attempts:1})
 })
