@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
+import { smsEnabled } from "@/lib/features";
 import { logError } from "@/lib/logger";
 
 const CORS_HEADERS = {
@@ -88,5 +89,5 @@ export async function GET(
     logError(eventError, { route: "public.forms.get.impression", widgetId: id });
   }
 
-  return NextResponse.json({ widget: safeWidget }, { status: 200, headers: CORS_HEADERS });
+  return NextResponse.json({ widget: { ...safeWidget, sms_enabled: smsEnabled() } }, { status: 200, headers: CORS_HEADERS });
 }

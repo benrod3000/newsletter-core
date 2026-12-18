@@ -3,7 +3,8 @@ import { newCapturePermission, MARKETING_NOTICE, ANALYTICS_NOTICE } from "../cap
 import { NextRequest } from "next/server";
 import { POST } from "../../../app/api/public/forms/[id]/submit/route";
 
-const mocks = vi.hoisted(() => ({ from: vi.fn(), deliver: vi.fn() }));
+const mocks = vi.hoisted(() => ({ sms: vi.fn(), from: vi.fn(), deliver: vi.fn() }));
+vi.mock("@/lib/features", () => ({ smsEnabled: mocks.sms }));
 vi.mock("@/lib/supabase", () => ({ getSupabaseClient: () => ({ from: mocks.from }) }));
 vi.mock("@/lib/rate-limit", () => ({ rateLimit: async () => ({ allowed: true }) }));
 vi.mock("@/lib/disposable-emails", () => ({ isDisposableEmail: () => false }));
@@ -41,7 +42,7 @@ const widget = {
   subscribe_to_list: true, type: "lead_magnet", download_url: "https://test.invalid/file",
 };
 const saved = { id: "contact", suppressed: false, unsubscribe_token: "example", latitude: 1, longitude: 1 };
-function mockData(existing: boolean, permission: boolean, race = false, failure = "") {
+function mockData(existing: boolean, permission: boolean, race = false, failure = "", contact = {}, type = "lead_magnet") {
   const writes = vi.fn();
   const keys = new Set<string>();
   let member = false;
@@ -72,30 +73,70 @@ function mockData(existing: boolean, permission: boolean, race = false, failure 
       maybeSingle: async () => {
         if (table === "widget_submissions") return { data: keys.has(key) ? { id: key } : null };
         if (table === "subscriber_list_memberships") return { data: member ? { id: 1 } : null };
-        if (table === "widgets") return { data: { ...widget, list_id: "list" } };
+        if (table === "widgets") return { data: { ...widget, type, fields: { phone: { required: true } }, list_id: "list" } };
         if (table === "clients") return { data: null };
         if (columns === "consent_analytics_tracking") return { data: { consent_analytics_tracking: permission } };
         const found = existing || !first;
         first = false;
-        return { data: found ? saved : null };
+        return { data: found ? { ...saved, ...contact } : null };
       },
     };
     return query;
   });
   return { insert, update, writes };
 }
-function submit(analytics: unknown, displayed = true, attempt_id?: string) {
+function submit(analytics: unknown, displayed = true, attempt_id?: string, extra = {}) {
   return POST(new NextRequest("https://test.invalid/api/public/forms/" + id + "/submit", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ attempt_id, email: "sample@example.test", permission_version: version,
+    body: JSON.stringify({ ...extra, attempt_id, email: "sample@example.test", permission_version: version,
       displayed_subscription: displayed, analytics_consent: analytics }),
   }), { params: Promise.resolve({ id }) });
 }
 describe("Capture Form submission permissions", () => {
   beforeEach(() => {
+    mocks.sms.mockReturnValue(false);
     mocks.from.mockReset();
     mocks.deliver.mockReset().mockResolvedValue({ sent: true });
   });
+  const optIn = { phone: "+12135550127", sms_consent: true, sms_notice: "sms-checkbox-v1" };
+  it("does not accept stale text signups while disabled", async () => {
+    const db = mockData(false, false, false, "", {}, "sms_list");
+    expect((await submit(false, true, id, optIn)).status).toBe(503);
+    expect(db.insert).not.toHaveBeenCalled();
+    expect(mocks.deliver).not.toHaveBeenCalled();
+  });
+  it("keeps phone collection independent of SMS when disabled", async () => {
+    const db = mockData(false, false);
+    expect((await submit(false, true, id, optIn)).status).toBe(400);
+    expect((await submit(false, true, id, { phone: optIn.phone })).status).toBe(200);
+    expect(db.insert).toHaveBeenCalledWith(expect.objectContaining({
+      phone_number: optIn.phone, sms_consent: false, sms_consented_at: null,
+    }));
+  });
+  it("requires a usable phone and an explicit notice for new grants", async () => {
+    mocks.sms.mockReturnValue(true);
+    const db = mockData(false, false);
+    for (const invalid of [{ phone: "" }, { phone: "bad" }, { sms_notice: undefined }]) {
+      expect((await submit(false, true, id, { ...optIn, ...invalid })).status).toBe(400);
+    }
+    expect(db.insert).not.toHaveBeenCalled();
+    expect((await submit(false, true, id, optIn)).status).toBe(200);
+    expect(db.insert).toHaveBeenCalledWith(expect.objectContaining({
+      phone_number: optIn.phone, sms_consent: true, sms_consented_at: expect.any(String),
+    }));
+  });
+  it.each([
+    [true, "+12135550128", false],
+    [false, "+12135550128", false],
+    [true, optIn.phone, false],
+    [true, null, true],
+  ] as const)("preserves existing phone and consent, including concurrent creation (%s, %s, %s)",
+    async (existing, phone_number, sms_consent) => {
+      mocks.sms.mockReturnValue(true);
+      const db = mockData(existing, false, !existing, "", { phone_number, sms_consent });
+      expect((await submit(false, true, id, optIn)).status).toBe(200);
+      expect(db.update).not.toHaveBeenCalled();
+    });
   it.each(["subscriber_list_memberships", "widget_submissions"])(
     "stops before delivery and conversion on a failed %s write", async table => {
       const db = mockData(true, true, false, table);
