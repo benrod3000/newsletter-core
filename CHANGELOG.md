@@ -4,6 +4,11 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 18, 2026
 
+### Capture Form delivery checks
+
+- Recheck the saved address and suppression before download email delivery. Skip sending on failed or missing lookups. Record the conversion before attempting delivery and preserve the saved response on ambiguous provider errors.
+- No migration. Conversion recording remains best effort. Interrupted requests have no durable delivery queue and keyed replays do not resend.
+
 ### Current tracking permission coverage
 
 - Analytics includes the current count of email-eligible contacts with explicit tracking permission. Missing or inconsistent counts remain unavailable. Historical send denominators and recipient records are unchanged. No migration or backfill.
