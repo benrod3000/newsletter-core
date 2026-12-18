@@ -19,3 +19,15 @@ create table alert_lab.receipt (
   primary key (binding,attempt),
   foreign key (binding,email) references alert_lab.preference
 );
+
+-- Fixture rows represent independently verified merchant and workspace sessions.
+create table alert_lab.grant_fixture (
+  session_id uuid primary key, shop text not null, installation text not null,
+  workspace text not null, owner boolean not null, expires timestamptz not null,
+  revoked boolean not null default false
+);
+create table alert_lab.connection (
+  shop text not null, installation text not null, workspace text not null,
+  active boolean not null default true, primary key(shop,installation)
+);
+create unique index one_workspace_per_shop on alert_lab.connection(shop) where active;
