@@ -4,6 +4,10 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 18, 2026
 
+### Storefront alert prototype
+
+- Add an offline decision model for explicit local product alerts, scoped retries and existing preferences. No route, database change, mail or storefront connection. The model uses synthetic in-memory ledgers. Real intake still needs verified bindings, transactional persistence and mailbox verification.
+
 ### Current tracking permission coverage
 
 - Analytics includes the current count of email-eligible contacts with explicit tracking permission. Missing or inconsistent counts remain unavailable. Historical send denominators and recipient records are unchanged. No migration or backfill.
