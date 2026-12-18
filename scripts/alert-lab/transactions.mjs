@@ -212,3 +212,93 @@ test('only the signed shop and its linked product placement can save',async()=>{
   assert.equal(await storefront(proxy(store),{...placement,id:8,form:'form8'}),'save')
   assert.deepEqual(await counts(7),{fans:1,attempts:1})
 })
+
+// Synthetic callback context is resolved independently of webhook headers.
+// A real adapter must establish the installation generation before revocation.
+await pool.query(`create table alert_lab.inbox (
+  delivery uuid primary key, shop text not null, installation text not null,
+  topic text not null, digest text not null, outcome text not null,
+  received_at timestamptz not null default now()
+)`)
+const webhookKey = randomBytes(32)
+const hookShop = 'records.myshopify.com'
+const route = { shop:hookShop, shopId:123, installation:'one' }
+function event(topic, data, delivery=crypto.randomUUID()) {
+  const raw = Buffer.from(JSON.stringify(data))
+  return { topic, delivery, raw, mac:createHmac('sha256',webhookKey).update(raw).digest('base64') }
+}
+async function receive(context, message, inject=false) {
+  const {raw,mac,topic,delivery} = message
+  const digest = createHmac('sha256',webhookKey).update(raw).digest()
+  if (typeof mac!=='string' || !/^[A-Za-z0-9+/]{43}=$/.test(mac) ||
+      !timingSafeEqual(digest,Buffer.from(mac,'base64'))) return 'unauthorized'
+  let data
+  try { data=JSON.parse(raw.toString('utf8')) } catch { return 'invalid' }
+  const uninstall = topic==='app/uninstalled'
+  if (!uninstall && !['customers/data_request','customers/redact','shop/redact'].includes(topic)) return 'invalid'
+  if (!data || (uninstall ? data.id : data.shop_id)!==context.shopId ||
+      (uninstall ? data.myshopify_domain : data.shop_domain)!==context.shop) return 'invalid'
+  if (topic.startsWith('customers/') && !Number.isSafeInteger(data.customer?.id)) return 'invalid'
+  const db=await pool.connect()
+  try {
+    await db.query('begin')
+    const values=[delivery,context.shop,context.installation,topic,digest.toString('hex')]
+    const claim=await db.query("insert into alert_lab.inbox(delivery,shop,installation,topic,digest,outcome) values ($1,$2,$3,$4,$5,'review') on conflict do nothing",values)
+    let outcome='review'
+    if (!claim.rowCount) {
+      const match=await db.query('select 1 from alert_lab.inbox where delivery=$1 and shop=$2 and installation=$3 and topic=$4 and digest=$5',values)
+      outcome=match.rowCount?'duplicate':'conflict'
+    } else if (uninstall) {
+      const scope=[context.shop,context.installation]
+      const retired=await db.query('update alert_lab.connection set active=false where shop=$1 and installation=$2 and active',scope)
+      await db.query('update alert_lab.grant_fixture set revoked=true where shop=$1 and installation=$2',scope)
+      outcome=retired.rowCount?'disconnected':'review'
+      await db.query('update alert_lab.inbox set outcome=$2 where delivery=$1',[delivery,outcome])
+    }
+    if (inject) throw Error('injected webhook failure')
+    await db.query('commit')
+    return outcome
+  } catch(error) {
+    await db.query('rollback')
+    throw error
+  } finally { db.release() }
+}
+const uninstallData={id:123,myshopify_domain:hookShop}
+test('invalid signatures, modified bytes and wrong shops leave no receipt',async()=>{
+  const msg=event('app/uninstalled',uninstallData)
+  assert.equal(await receive(route,{...msg,mac:''}),'unauthorized')
+  assert.equal(await receive(route,{...msg,raw:Buffer.concat([msg.raw,Buffer.from(' ')])}),'unauthorized')
+  assert.equal(await receive(route,event('app/uninstalled',{...uninstallData,id:456})),'invalid')
+  assert.equal((await pool.query('select 1 from alert_lab.inbox')).rowCount,0)
+})
+test('uninstall rolls back on failure and duplicate deliveries retire one installation once',async()=>{
+  await seed(9,hookShop)
+  const token=await grant(hookShop,'one')
+  assert.equal(await manage(token,'link'),true)
+  const send=()=>storefront(proxy(hookShop),{id:9,product:'tee',form:'form9'})
+  const msg=event('app/uninstalled',uninstallData)
+  await assert.rejects(receive(route,msg,true),/injected/)
+  assert.equal(await send(),'save')
+  const statuses=await Promise.all(Array.from({length:8},()=>receive(route,msg)))
+  assert.equal(statuses.filter(x=>x==='disconnected').length,1)
+  assert.equal(statuses.filter(x=>x==='duplicate').length,7)
+  assert.equal(await send(),'blocked')
+  assert.equal((await pool.query('select revoked from alert_lab.grant_fixture where session_id=$1',[token])).rows[0].revoked,true)
+  assert.equal(await receive(route,event('app/uninstalled',{...uninstallData,name:'changed'},msg.delivery)),'conflict')
+  const next=await grant(hookShop,'two')
+  assert.equal(await manage(next,'link'),true)
+  assert.equal(await receive(route,event('app/uninstalled',uninstallData)),'review')
+  assert.equal((await pool.query('select installation from alert_lab.connection where shop=$1 and active',[hookShop])).rows[0].installation,'two')
+})
+test('privacy topics queue review after uninstall without identity guesses or automatic deletion',async()=>{
+  for(const topic of ['customers/data_request','customers/redact','shop/redact']) {
+    const msg=event(topic,{shop_id:123,shop_domain:hookShop,...(topic.startsWith('customers/')?{customer:{id:45,email}}:{})})
+    assert.equal(await receive(route,msg),'review')
+    assert.equal(await receive(route,msg),'duplicate')
+    const result=await pool.query('select * from alert_lab.inbox where delivery=$1',[msg.delivery])
+    assert.equal(result.rowCount,1)
+    assert.equal(JSON.stringify(result.rows).includes(email),false)
+  }
+  assert.deepEqual(await counts(9),{fans:1,attempts:1})
+  assert.deepEqual(await counts(1),{fans:1,attempts:1})
+})
