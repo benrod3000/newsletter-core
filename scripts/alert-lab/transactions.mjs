@@ -217,7 +217,7 @@ test('only the signed shop and its linked product placement can save',async()=>{
 // A real adapter must establish the installation generation before revocation.
 await pool.query(`create table alert_lab.inbox (
   delivery uuid primary key, shop text not null, installation text not null,
-  topic text not null, digest text not null, outcome text not null,
+  subject text, topic text not null, digest text not null, outcome text not null,
   received_at timestamptz not null default now()
 )`)
 const webhookKey = randomBytes(32)
@@ -244,6 +244,9 @@ async function receive(context, message, inject=false) {
     await db.query('begin')
     const values=[delivery,context.shop,context.installation,topic,digest.toString('hex')]
     const claim=await db.query("insert into alert_lab.inbox(delivery,shop,installation,topic,digest,outcome) values ($1,$2,$3,$4,$5,'review') on conflict do nothing",values)
+    if (claim.rowCount && topic.startsWith('customers/')) {
+      await db.query('update alert_lab.inbox set subject=$2 where delivery=$1',[delivery,subjectRef(context.shop,data.customer.id)])
+    }
     let outcome='review'
     if (!claim.rowCount) {
       const match=await db.query('select 1 from alert_lab.inbox where delivery=$1 and shop=$2 and installation=$3 and topic=$4 and digest=$5',values)
@@ -301,4 +304,107 @@ test('privacy topics queue review after uninstall without identity guesses or au
   }
   assert.deepEqual(await counts(9),{fans:1,attempts:1})
   assert.deepEqual(await counts(1),{fans:1,attempts:1})
+})
+
+// The test fixture supplies independent proof of a specific preference's owner.
+// Never infer that relationship from a matching mailbox in a webhook.
+const identityKey=randomBytes(32)
+function subjectRef(shop,customerId) {
+  return createHmac('sha256',identityKey).update(JSON.stringify([shop,customerId])).digest('hex')
+}
+await pool.query(`
+  alter table alert_lab.preference add column record_id uuid unique default gen_random_uuid();
+  create table alert_lab.proof (
+    record_id uuid primary key references alert_lab.preference(record_id) on delete cascade,
+    subject text not null, verified boolean not null
+  );
+  create table alert_lab.case_audit (
+    delivery uuid primary key references alert_lab.inbox,
+    result text not null, affected integer not null, processed_at timestamptz default now()
+  );
+`)
+
+async function processCase(delivery, inject=false) {
+  const db=await pool.connect()
+  try {
+    await db.query('begin')
+    const stop=async status=>{ await db.query('rollback'); return {status} }
+    const request=(await db.query('select * from alert_lab.inbox where delivery=$1 for update',[delivery])).rows[0]
+    if (!request?.subject || !['customers/data_request','customers/redact'].includes(request.topic)) return await stop('review')
+    if (request.outcome!=='review') return await stop('already-processed')
+    const scope=[request.shop,request.installation]
+    const link=(await db.query('select workspace from alert_lab.connection where shop=$1 and installation=$2 for share',scope)).rows[0]
+    if (!link) return await stop('review')
+    // Lock in ascending order to serialize against signup and other cases.
+    const placements=await db.query(`select id from alert_lab.binding where config->>'shop'=$1
+      and config->>'installation'=$2 and config->>'workspace'=$3 order by id for update`,[...scope,link.workspace])
+    const rows=(await db.query(`select p.binding,p.email,p.record_id,p.evidence,v.verified
+      from alert_lab.preference p join alert_lab.proof v using(record_id)
+      where p.binding=any($1::integer[]) and v.subject=$2 order by p.record_id for update of p,v`,
+      [placements.rows.map(r=>r.id),request.subject])).rows
+    if (!rows.length || rows.some(r=>!r.verified)) return await stop('review')
+    const remove=request.topic==='customers/redact'
+    const status=remove?'preferences-removed':'preview-prepared'
+    const preview=[]
+    for (const row of rows) {
+      if (remove) {
+        await db.query('delete from alert_lab.receipt where binding=$1 and email=$2',[row.binding,row.email])
+        const deleted=await db.query('delete from alert_lab.preference where record_id=$1',[row.record_id])
+        assert.equal(deleted.rowCount,1)
+      } else {
+        const {product,cities,notice,version,recordedAt}=row.evidence
+        preview.push({email:row.email,product,cities,notice,version,recordedAt})
+      }
+    }
+    if (inject) throw Error('audit unavailable')
+    await db.query('insert into alert_lab.case_audit(delivery,result,affected) values ($1,$2,$3)',[delivery,status,rows.length])
+    await db.query('update alert_lab.inbox set outcome=$2,subject=null where delivery=$1',[delivery,status])
+    await db.query('commit')
+    return {status,preview}
+  } catch(error) {
+    await db.query('rollback')
+    throw error
+  } finally { db.release() }
+}
+
+async function customerCase(topic,id) {
+  const msg=event(topic,{shop_id:123,shop_domain:hookShop,customer:{id,email}})
+  assert.equal(await receive(route,msg),'review')
+  return msg.delivery
+}
+test('email alone cannot authorize export or removal, even after uninstall',async()=>{
+  for (const topic of ['customers/data_request','customers/redact']) {
+    const delivery=await customerCase(topic,991)
+    assert.equal((await processCase(delivery)).status,'review')
+  }
+  assert.deepEqual(await counts(9),{fans:1,attempts:1})
+})
+test('verified preference preview excludes unrelated fields and other installations',async()=>{
+  await seed(10,hookShop)
+  await pool.query("update alert_lab.binding set config=jsonb_set(config,'{installation}',to_jsonb('two'::text)) where id=10")
+  assert.equal(await storefront(proxy(hookShop),{id:10,product:'tee',form:'form10'}),'save')
+  const ref=subjectRef(hookShop,992)
+  await pool.query('insert into alert_lab.proof select record_id,$1,false from alert_lab.preference where binding in (9,10)',[ref])
+  const delivery=await customerCase('customers/data_request',992)
+  assert.equal((await processCase(delivery)).status,'review')
+  await pool.query('update alert_lab.proof set verified=true where subject=$1',[ref])
+  const result=await processCase(delivery)
+  assert.equal(result.status,'preview-prepared')
+  assert.equal(result.preview.length,1)
+  assert.deepEqual(Object.keys(result.preview[0]).sort(),['cities','email','notice','product','recordedAt','version'])
+  assert.equal((await processCase(delivery)).status,'already-processed')
+})
+test('failed audit rolls back, parallel retries remove once and preserve withdrawal',async()=>{
+  const delivery=await customerCase('customers/redact',992)
+  await pool.query("update alert_lab.permission set state='withdrawn' where shop=$1 and email=$2",[hookShop,email])
+  await assert.rejects(processCase(delivery,true),/audit unavailable/)
+  assert.deepEqual(await counts(9),{fans:1,attempts:1})
+  const outcomes=await Promise.all(Array.from({length:6},()=>processCase(delivery)))
+  assert.equal(outcomes.filter(x=>x.status==='preferences-removed').length,1)
+  assert.equal(outcomes.filter(x=>x.status==='already-processed').length,5)
+  assert.deepEqual(await counts(9),{fans:0,attempts:0})
+  assert.deepEqual(await counts(10),{fans:1,attempts:1})
+  assert.deepEqual(await counts(1),{fans:1,attempts:1})
+  assert.equal((await pool.query('select state from alert_lab.permission where shop=$1 and email=$2',[hookShop,email])).rows[0].state,'withdrawn')
+  assert.equal((await pool.query('select 1 from alert_lab.case_audit where delivery=$1',[delivery])).rowCount,1)
 })
