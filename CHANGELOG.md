@@ -4,6 +4,11 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 17, 2026
 
+### Capture Form submission reliability (pending deployment)
+
+- Stop before delivery and conversion when required membership or submission persistence fails. Same-attempt retries use a scoped submission UUID. Only the insert winner initiates delivery. No schema change. Deploy the API first.
+- Contact and membership changes can precede a failed response write. Delivery and analytics remain best effort after persistence. A replay acknowledges storage only. Older clients without an attempt ID retain their existing retry semantics.
+
 ### Verified production release (backend #43, frontend #58)
 
 - Accuracy-first Smart Tags: retire automatic persistent classifications and the nightly workspace scan. Existing manual and legacy tags are preserved without claiming provenance. Contact notes response adds current, consent-gated 45-day recorded open/click evidence, computed only when requested using exact counts; missing evidence remains unavailable, and zero events do not imply disinterest. Notes/tag read failures return errors. Legacy run endpoint refuses writes, cron endpoint is inert and no longer exempt from Basic Auth. No schema migration, data deletion, external enrichment or new scheduled job. 
