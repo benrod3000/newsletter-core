@@ -1,0 +1,34 @@
+name: Storefront concurrency
+on:
+  pull_request:
+    paths:
+      - 'scripts/alert-lab/**'
+      - 'src/lib/storefront-alert.ts'
+      - '.github/workflows/storefront-lab.yml'
+permissions:
+  contents: read
+jobs:
+  transactions:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local-test-only
+          POSTGRES_DB: alert_lab_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d alert_lab_test"
+          --health-interval 3s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - run: npm install --prefix scripts/alert-lab --no-save --ignore-scripts pg@8.16.3
+      - run: node --test scripts/alert-lab/transactions.mjs
