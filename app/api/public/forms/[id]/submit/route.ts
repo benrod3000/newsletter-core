@@ -28,8 +28,8 @@ export async function OPTIONS() {
 /**
  * POST /api/public/forms/[id]/submit
  * Public endpoint - accepts an email, adds the subscriber to the widget's
- * target list, records the submission, emails the lead magnet, and fires any
- * subscriber_joined automation.
+ * target list, records the submission, and delivers a requested lead magnet.
+ * Legacy custom automation execution is paused; no automation logs are enqueued.
  *
  * The email is sent here, inline. It previously relied entirely on a
  * subscriber_joined automation, which sent nothing: production has no
@@ -161,7 +161,7 @@ export async function POST(
    * download_url would otherwise send nothing at all.
    *
    * Everything downstream keeps taking a plain URL - the tracked link, the
-   * delivery email, the subscriber_joined automation - because an asset's
+   * delivery email - because an asset's
    * public URL *is* a plain URL. That is what kept this change from reaching
    * into /api/track/click or the email templates at all.
    */
@@ -264,8 +264,7 @@ export async function POST(
   }
 
   // Someone who has unsubscribed or bounced must not be mailed again just
-  // because they hit a form, so both the delivery email and the automation are
-  // skipped for them. The submission is still recorded above - it happened, and
+  // because they hit a form, so the delivery email is skipped for them. The submission is still recorded above - it happened, and
   // hiding it would make the widget's conversion numbers wrong.
   //
   // The email is sent inline rather than handed to the subscriber_joined
@@ -312,8 +311,6 @@ export async function POST(
         });
       }
     }
-
-    await triggerSubscriberJoined(supabase, workspaceId, subscriberId, email, downloadUrl, slug);
   }
 
   const { error: eventError } = await supabase.from("widget_events").insert({
@@ -530,58 +527,4 @@ async function resolveSubscriber({
     unsubscribeToken: current.unsubscribe_token,
     error: null,
   };
-}
-
-/**
- * Trigger subscriber_joined automations for this workspace.
- * Creates a log entry so the automation processor picks it up.
- */
-async function triggerSubscriberJoined(
-  supabase: ReturnType<typeof getSupabaseClient>,
-  workspaceId: string,
-  subscriberId: string,
-  email: string,
-  // Nullable since migration 071 made `widgets.download_url` optional: four of
-  // the six widget types never had a download URL, and requiring one is why only
-  // lead magnets could be created. This signature still said `string`, and the
-  // mismatch stayed invisible until the generated types were refreshed - the
-  // same class of miss as the phantom columns, caught by the same safety net.
-  //
-  // Null is correct here rather than an empty string. `trigger_event` is jsonb
-  // read by the automation processor, and "" would read as a download URL that
-  // is present and blank.
-  downloadUrl: string | null,
-  widgetSlug: string
-) {
-  try {
-    const { data: automations } = await supabase
-      .from("automation_triggers")
-      .select("id, action_config")
-      .eq("workspace_id", workspaceId)
-      .eq("trigger_type", "subscriber_joined")
-      .eq("is_active", true);
-
-    if (!automations || automations.length === 0) return;
-
-    for (const automation of automations) {
-      await supabase.from("automation_logs").insert({
-        automation_id: automation.id,
-        subscriber_id: subscriberId,
-        // NOT NULL since migration 048.
-        workspace_id: workspaceId,
-        trigger_event: {
-          email,
-          subscriber_id: subscriberId,
-          download_url: downloadUrl,
-          widget_slug: widgetSlug,
-          event: "subscriber_joined",
-          timestamp: new Date().toISOString(),
-        },
-        status: "pending",
-      });
-    }
-  } catch (error) {
-    // Don't fail the submission if the automation trigger fails.
-    logError(error, { route: "public.forms.submit.automation", workspaceId });
-  }
 }

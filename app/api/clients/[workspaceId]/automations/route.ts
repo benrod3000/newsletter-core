@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { withWorkspace } from "@/lib/with-workspace";
 import { logError } from "@/lib/logger";
 
-const CORS = { "Access-Control-Allow-Origin": "*" };
+const CORS = { "Access-Control-Allow-Origin": "*", "Cache-Control": "private, no-store" };
 
 export const GET = withWorkspace(async ({ req, ctx, db }) => {
   const url = new URL(req.url);
@@ -22,44 +22,17 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
   }
 
   return NextResponse.json(
-    { automations: data || [], total: count ?? 0, limit, offset },
+    { automations: data || [], total: count ?? 0, limit, offset, execution_status: "paused", creation_available: false },
     { status: 200, headers: CORS }
   );
 });
 
+// Preserve read-only access to stored definitions, but never arm new triggers
+// while the legacy execution path is disabled.
 export const POST = withWorkspace(
-  async ({ req, ctx, db }) => {
-    const body = await req.json().catch(() => null);
-    if (!body) {
-      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400, headers: CORS });
-    }
-
-    const { name, trigger_type, action_type } = body;
-    if (!name || !trigger_type || !action_type) {
-      return NextResponse.json(
-        { error: "Name, trigger_type, and action_type required" },
-        { status: 400, headers: CORS }
-      );
-    }
-
-    const { data, error } = await db
-      .from("automation_triggers")
-      .insert({
-        workspace_id: ctx.workspaceId,
-        name,
-        trigger_type,
-        action_type,
-        is_active: true,
-      })
-      .select("*")
-      .single();
-
-    if (error) {
-      logError(error, { route: "clients.automations.create", workspaceId: ctx.workspaceId });
-      return NextResponse.json({ error: "Failed to create automation" }, { status: 500, headers: CORS });
-    }
-
-    return NextResponse.json(data, { status: 201, headers: CORS });
-  },
+  async () => NextResponse.json(
+    { error: "Custom automation creation is paused.", execution_status: "paused" },
+    { status: 410, headers: CORS }
+  ),
   { minRole: "editor" }
 );
