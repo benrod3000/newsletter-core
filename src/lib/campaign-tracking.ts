@@ -1,10 +1,4 @@
-/**
- * Open- and click-tracking injection.
- *
- * Lived in two places - send-campaign.ts (exported but never actually called on
- * the send path, so sent email carried no tracking at all) and a private copy in
- * app/web/[id]/route.ts. One copy now, used by both.
- */
+import { signTracking, trackedDestination } from "./tracking-signature";
 
 /**
  * Links that must never be rewritten.
@@ -14,7 +8,7 @@
  * as a click. Both are bad - the first is a compliance risk under one-click
  * unsubscribe, the second quietly inflates engagement metrics.
  */
-const UNTRACKED_PATHS = ["/api/track/", "/unsubscribe", "/api/unsubscribe"];
+const UNTRACKED_PATHS = ["/api/track/", "/unsubscribe", "/api/unsubscribe", "/web/"];
 
 function shouldTrack(url: string): boolean {
   return !UNTRACKED_PATHS.some((path) => url.includes(path));
@@ -30,15 +24,20 @@ export function injectTracking(
   subscriberId: string,
   baseUrl: string
 ): string {
+  const openSignature = signTracking("campaign-open", campaignId, subscriberId);
+  if (!openSignature) return html;
   const c = encodeURIComponent(campaignId);
   const s = encodeURIComponent(subscriberId);
 
   const result = html.replace(/href="(https?:\/\/[^"]+)"/gi, (match, url: string) => {
-    if (!shouldTrack(url)) return match;
-    return `href="${baseUrl}/api/track/click?c=${c}&s=${s}&u=${encodeURIComponent(url)}"`;
+    const destination = trackedDestination(url.replace(/&amp;/gi, "&"));
+    if (!destination || !shouldTrack(destination)) return match;
+    const signature = signTracking("campaign-click", campaignId, subscriberId, destination);
+    if (!signature) return match;
+    return `href="${baseUrl}/api/track/click?c=${c}&s=${s}&u=${encodeURIComponent(destination)}&sig=${signature}"`;
   });
 
-  const pixel = `<img src="${baseUrl}/api/track/open?c=${c}&s=${s}" width="1" height="1" style="display:none" alt="">`;
+  const pixel = `<img src="${baseUrl}/api/track/open?c=${c}&s=${s}&sig=${openSignature}" width="1" height="1" style="display:none" alt="">`;
 
   return result.includes("</body>")
     ? result.replace("</body>", `${pixel}</body>`)

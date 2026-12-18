@@ -24,7 +24,6 @@
 import { getSupabaseClient } from "@/lib/supabase";
 import {
   buildHtmlFromEditor,
-  buildWebVersionUrl,
   mergeDataForRecipient,
   renderTemplate,
 } from "@/lib/campaign-personalization";
@@ -525,7 +524,11 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
 
       // Shared with the automation sender, so neither can quietly drift from the
       // other on unsubscribe links, merge tags or tracking.
+      const { data: permissions, error: permissionError } = await supabase.from("subscribers")
+        .select("consent_analytics_tracking")
+        .eq("id", sub.subscriber_id).eq("workspace_id", workspaceId).maybeSingle();
       const email = buildRecipientEmail({
+        trackingAllowed: !permissionError && permissions?.consent_analytics_tracking === true,
         baseHtml,
         subject,
         message,

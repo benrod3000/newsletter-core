@@ -288,7 +288,15 @@ export async function POST(
         .eq("id", workspaceId)
         .maybeSingle();
 
+      const { data: permission, error: permissionError } = await supabase
+        .from("subscribers")
+        .select("consent_analytics_tracking")
+        .eq("id", subscriberId)
+        .eq("workspace_id", workspaceId)
+        .eq("suppressed", false)
+        .maybeSingle();
       const result = await sendLeadMagnetEmail({
+        trackingAllowed: !permissionError && permission?.consent_analytics_tracking === true,
         email,
         subscriberId,
         leadUrl: downloadUrl,

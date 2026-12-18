@@ -38,6 +38,7 @@ export interface RecipientEmailParams {
   baseUrl: string;
   /** Present for campaign sends; absent for one-off automation mail. */
   campaignId?: string | null;
+  trackingAllowed?: boolean;
 }
 
 export interface RecipientEmail {
@@ -58,14 +59,14 @@ export function buildRecipientEmail(params: RecipientEmailParams): RecipientEmai
   // to be shown a page asking it to confirm.
   const unsubApiUrl = `${baseUrl}/api/unsubscribe?token=${subscriber.unsubscribe_token}`;
 
-  const webVersionUrl = campaignId ? buildWebVersionUrl(baseUrl, campaignId, subscriber.id) : "";
+  const webVersionUrl = campaignId ? buildWebVersionUrl(baseUrl, campaignId) : "";
 
   const mergeData = mergeDataForRecipient(subscriber, unsubUrl, webVersionUrl);
 
   // Tracking needs a campaign to attribute opens and clicks to. Automation mail
   // that is not tied to a campaign is sent untracked rather than being given a
   // fabricated id, which would corrupt that campaign's analytics.
-  const html = campaignId
+  const html = campaignId && params.trackingAllowed === true
     ? injectTracking(renderTemplate(baseHtml, mergeData.html), campaignId, subscriber.id, baseUrl)
     : renderTemplate(baseHtml, mergeData.html);
 
