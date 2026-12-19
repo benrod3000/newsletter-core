@@ -3,6 +3,7 @@ import { getSupabaseClient } from "@/lib/supabase";
 
 const path="/api/auth/wordpress/link";
 function config(){
+  if(process.env.WORDPRESS_LINK_PREFLIGHT==="true") return null;
   const origin=process.env.WORDPRESS_LINK_ORIGIN;
   const clientId=process.env.WORDPRESS_CLIENT_ID;
   const secret=process.env.WORDPRESS_CLIENT_SECRET;
@@ -17,16 +18,20 @@ function reply(status:string,cookie?:string) {
 
 // Relay only the provider response. The signed-in client completes the operation via POST.
 export function GET(req:Request) {
-  const client=config();
-  if(!client) return reply("disabled");
   const query=new URL(req.url).searchParams;
+  const origin=process.env.WORDPRESS_LINK_ORIGIN;
+  const dry=process.env.WORDPRESS_LINK_PREFLIGHT==="true";
+  if(dry && (query.get("error")!=="access_denied" || query.has("code") || query.getAll("error").length!==1))
+    return reply("disabled");
+  if(!origin || !origin.startsWith("https://") || !URL.canParse(origin) || new URL(origin).origin!==origin ||
+     (!dry && !config())) return reply("disabled");
   const state=query.get("state"),code=query.get("code");
   const result=new URLSearchParams();
   if(state && /^[a-f0-9]{64}$/.test(state) && query.getAll("state").length===1) {
     result.set("state",state);
     if(!query.has("error") && code && code.length<=2048 && query.getAll("code").length===1) result.set("code",code);
   }
-  return new Response(null,{status:303,headers:{...headers,Location:client.origin+"/dashboard/settings#wp-link="+result.toString()}});
+  return new Response(null,{status:303,headers:{...headers,Location:origin+"/dashboard/settings#wp-link="+result.toString()}});
 }
 
 export async function POST(req:Request) {

@@ -32,3 +32,16 @@ it("completes against the browser cookie and authenticated user",async()=>{
   expect(flow.finishLink).toHaveBeenCalledWith(expect.any(URLSearchParams),browser,"Bearer example");
   expect(response.headers.get("set-cookie")).toBe("cleared");
 });
+
+it("supports a cancellation-only preflight without secrets and disables writes even when enabled",async()=>{
+  vi.stubEnv("WORDPRESS_LINK_PREFLIGHT","true");
+  expect(await (await post("begin")).json()).toEqual({status:"disabled"});
+  vi.stubEnv("WORDPRESS_CLIENT_SECRET","");
+  vi.stubEnv("WORDPRESS_CLIENT_ID","");
+  const query="?error=access_denied&state="+state;
+  const redirect=GET(new Request(origin+query));
+  expect(redirect.status).toBe(303);
+  expect(redirect.headers.get("location")).toBe(origin+"/dashboard/settings#wp-link=state="+state);
+  expect(GET(new Request(origin+query+"&code=synthetic")).headers.has("location")).toBe(false);
+  expect(flow.beginLink).not.toHaveBeenCalled();
+});
