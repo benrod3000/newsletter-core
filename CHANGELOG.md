@@ -4,6 +4,10 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 18, 2026
 
+### Placement verification prototype
+
+- Add an isolated DNS TXT verification service and tests. No runtime route or migration. Requires a transactional owner-scoped store and abuse controls before activation.
+
 ### Current tracking permission coverage
 
 - Analytics includes the current count of email-eligible contacts with explicit tracking permission. Missing or inconsistent counts remain unavailable. Historical send denominators and recipient records are unchanged. No migration or backfill.
