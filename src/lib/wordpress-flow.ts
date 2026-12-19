@@ -1,4 +1,4 @@
-import { createHash,randomBytes } from "node:crypto";
+import { createHash,randomBytes,randomInt } from "node:crypto";
 import { wordpressIdentity,wordpressNextStep } from "./wordpress-identity";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./database.types";
@@ -6,15 +6,20 @@ import type { Database } from "./database.types";
 import { extractJWTFromHeader, verifyClientJWT, verifyPassword } from "./jwt";
 import { verifyTOTP } from "./totp";
 import { rateLimit } from "./rate-limit";
+import { sendTransactionalEmail } from "./email-sender";
 import { isDemoAccount } from "./demo";
 
 type Member={member:string;tenant:string;binding:string};
-type Credentials={authorization:string;password:string;code?:string};
+type Credentials={authorization:string;password?:string;emailCode?:string;code?:string};
 type Client=Parameters<typeof wordpressIdentity>[0];
 
 export function wordpressFlow(db:SupabaseClient<Database>,client:Client) {
   const provider=wordpressIdentity(client);
-  async function memberFor(authorization:string,proof?:Credentials):Promise<Member> {
+  type Intent="link"|"unlink";
+  function confirmation(binding:string,intent:Intent,code:string) {
+    return createHash("sha256").update(JSON.stringify(["wp-email",client.clientId,binding,intent,code])).digest("hex");
+  }
+  async function memberFor(authorization:string,proof?:Credentials,intent?:Intent) {
     const denied=new Error("WordPress.com account confirmation required");
     const token=extractJWTFromHeader(authorization);
     const session=token && verifyClientJWT(token);
@@ -27,15 +32,19 @@ export function wordpressFlow(db:SupabaseClient<Database>,client:Client) {
     if (error || !user || user.role!==session.role || isDemoAccount(user.email) ||
         user.email.trim().toLowerCase()!==session.email.trim().toLowerCase() ||
         typeof user.totp_enabled!=="boolean") throw denied;
-    if (proof) {
-      if (typeof proof.password!=="string" || !proof.password || proof.password.length>1024 ||
-          !(await verifyPassword(proof.password,user.password_hash)).valid) throw denied;
-      if (user.totp_enabled && (!user.totp_secret || typeof proof.code!=="string" ||
-          !/^\d{6}$/.test(proof.code) || !verifyTOTP(proof.code,user.totp_secret))) throw denied;
-    }
     const binding=createHash("sha256").update(JSON.stringify([token,user.password_hash,
       user.totp_enabled,user.totp_secret,user.email,user.role])).digest("hex");
-    return {member,tenant,binding};
+    const emailOnly=/^oauth:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(user.password_hash);
+    if (proof) {
+      if (user.totp_enabled && (!user.totp_secret || typeof proof.code!=="string" ||
+          !/^\d{6}$/.test(proof.code) || !verifyTOTP(proof.code,user.totp_secret))) throw denied;
+      if (emailOnly) {
+        if (!intent || typeof proof.emailCode!=="string" || !/^\d{8}$/.test(proof.emailCode) ||
+            await run("consume",{digest:confirmation(binding,intent,proof.emailCode)})!==true) throw denied;
+      } else if (typeof proof.password!=="string" || !proof.password || proof.password.length>1024 ||
+          !(await verifyPassword(proof.password,user.password_hash)).valid) throw denied;
+    }
+    return {member,tenant,binding,emailOnly,email:user.email};
   }
   async function run(op:string,payload:Record<string,string>) {
     const {data,error}=await db.rpc("wordpress_identity_action",{op,payload});
@@ -75,19 +84,36 @@ export function wordpressFlow(db:SupabaseClient<Database>,client:Client) {
     begin:()=>begin(),
     finish:(params:URLSearchParams,browser:string)=>finish(params,browser),
     async status(authorization:string) {
-      const {member,tenant}=await memberFor(authorization);
+      const {member,tenant,emailOnly}=await memberFor(authorization);
       const linked=await run("status",{member,tenant});
       if(typeof linked!=="boolean") throw new Error("Connection status unavailable");
-      return linked;
+      return {linked,emailOnly};
+    },
+    async sendCode(authorization:string,intent:Intent) {
+      const actor=await memberFor(authorization);
+      if (!actor.emailOnly || !(await rateLimit("wp-email:"+actor.member,2,1/300,"closed")).allowed) return false;
+      const code=String(randomInt(100000000)).padStart(8,"0");
+      const digest=confirmation(actor.binding,intent,code);
+      if(await run("begin",{digest})!==true) return false;
+      let sent=false;
+      try {
+        sent=await sendTransactionalEmail({
+          to:actor.email,subject:"Confirm your WordPress.com account change",
+          text:"Your Veloce code to "+intent+" WordPress.com is "+code+". It expires in 10 minutes. Enter it only in the Veloce session where you requested it. If you did not request this, ignore this email."
+        });
+        return sent;
+      } finally {
+        if (!sent) await run("consume",{digest});
+      }
     },
     async beginLink(proof:Credentials) {
-      return begin(await memberFor(proof.authorization,proof));
+      return begin(await memberFor(proof.authorization,proof,"link"));
     },
     async finishLink(params:URLSearchParams,browser:string,authorization:string) {
       return finish(params,browser,await memberFor(authorization));
     },
     async unlink(proof:Credentials) {
-      const actor=await memberFor(proof.authorization,proof);
+      const actor=await memberFor(proof.authorization,proof,"unlink");
       return await run("unlink",{member:actor.member,tenant:actor.tenant})===true;
     },
   };
