@@ -1531,6 +1531,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      wordpress_identity_action: {
+        Args: { op: string; payload: Json }
+        Returns: Json
+      }
       placement_action: {
         Args: { op: string; ws: string; form_id_arg: string; actor: string; payload: Json }
         Returns: Json

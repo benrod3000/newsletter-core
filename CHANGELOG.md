@@ -6,7 +6,7 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ### WordPress.com Connect prototype
 
-- Added an isolated identity adapter, account selection rules and mocked tests. No routes, credentials, site permissions or account changes. Requires browser-bound single-use state storage and explicit account linking before activation.
+- Added an isolated identity adapter, account selection rules and mocked tests. No routes, credentials, site permissions or account changes. Added a draft server flow and private storage for browser-bound attempts and explicit links. One identity per membership, matching verified email required. No provider tokens stored. HTTP routes, fresh session checks, signup confirmation and real-provider testing remain pending.
 
 ### Placement verification draft
 
