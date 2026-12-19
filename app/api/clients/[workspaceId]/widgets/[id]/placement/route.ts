@@ -12,12 +12,23 @@ export const POST = withWorkspace<{workspaceId:string;id:string}>(async ({ctx,pa
   const { workspaceId:ws, userId:actor } = ctx;
   const form = params.id;
   const db = getSupabaseClient();
-  async function run(op:string, proof?:Proof) {
+  async function run(op:string, proof?:Proof | {value:string}) {
     const result=await db.rpc("placement_action",{op,ws,actor,form_id_arg:form,payload:proof ? {...proof} : {}});
     if (result.error) throw new Error("Placement unavailable");
     return result.data;
   }
-  if (body?.action==="status") return reply("ready",await run("read"));
+  if (body?.action==="status") {
+    const current = await run("current") as Proof|null;
+    const pending = current && current.expires > Date.now() ? {
+      name: "_veloce." + new URL(current.origin).hostname,
+      origin: current.origin, value: current.value, expires: current.expires,
+    } : null;
+    return Response.json({status:"ready",data:await run("read"),pending},
+      {headers:{"Cache-Control":"private, no-store"}});
+  }
+  if (body?.action==="cancel" && typeof body.value==="string") {
+    return reply(await run("cancel",{value:body.value})===true?"cancelled":"unavailable");
+  }
   if (body?.action==="revoke") return reply(await run("revoke")===true?"revoked":"unavailable");
   if (!["issue","verify"].includes(body?.action) || typeof body.origin!=="string") return reply("invalid");
   if (!(await rateLimit("placement:"+ws,12,0.1,"closed")).allowed) return reply("limited");

@@ -30,6 +30,12 @@ begin
     delete from placement_private.approvals where form_id=form_id_arg and workspace_id=ws;
     return 'true'::jsonb;
   end if;
+  if op='cancel' then
+    update placement_private.approvals set pending=null
+      where form_id=form_id_arg and workspace_id=ws
+        and pending->>'actor'=actor::text and pending->>'value'=payload->>'value';
+    return to_jsonb(found);
+  end if;
   if op='current' then
     select * into item from placement_private.approvals where form_id=form_id_arg and workspace_id=ws;
     if item.pending->>'actor'=actor::text then return item.pending; end if;
