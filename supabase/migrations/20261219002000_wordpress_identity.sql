@@ -34,11 +34,14 @@ begin
     end if;
     return to_jsonb(found);
   end if;
-  if op in ('link','unlink') then
+  if op in ('link','unlink','status') then
     select * into m from public.workspace_users where id=(payload->>'member')::uuid
       and workspace_id=(payload->>'tenant')::uuid and is_active
       and role in ('owner','editor','viewer') for update;
-    if not found then return 'false'; end if;
+    if not found then return case when op='status' then null else 'false'::jsonb end; end if;
+    if op='status' then
+      return to_jsonb(exists(select from wordpress_private.links where member=m.id and tenant=m.workspace_id));
+    end if;
     if op='unlink' then
       delete from wordpress_private.links where member=m.id and tenant=m.workspace_id;
       return to_jsonb(found);

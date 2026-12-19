@@ -74,6 +74,12 @@ export function wordpressFlow(db:SupabaseClient<Database>,client:Client) {
     clearCookie:cookie+"="+flags+"0",
     begin:()=>begin(),
     finish:(params:URLSearchParams,browser:string)=>finish(params,browser),
+    async status(authorization:string) {
+      const {member,tenant}=await memberFor(authorization);
+      const linked=await run("status",{member,tenant});
+      if(typeof linked!=="boolean") throw new Error("Connection status unavailable");
+      return linked;
+    },
     async beginLink(proof:Credentials) {
       return begin(await memberFor(proof.authorization,proof));
     },
