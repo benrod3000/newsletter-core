@@ -37,7 +37,13 @@ export async function POST(req:Request) {
   try {
     const body=await req.json();
     const flow=wordpressFlow(getSupabaseClient(),client);
-    if(body.action==="status") return reply(await flow.status(authorization)?"linked":"unlinked");
+    if(body.action==="status") {
+      const {linked,emailOnly}=await flow.status(authorization);
+      return Response.json({status:linked?"linked":"unlinked",emailOnly},{headers});
+    }
+    if(body.action==="email" && (body.intent==="link" || body.intent==="unlink")) {
+      return reply(await flow.sendCode(authorization,body.intent)?"sent":"rejected");
+    }
     if(body.action==="finish"){
       const browser=req.headers.get("cookie")?.match(/(?:^|;\s*)__Host-veloce-wp=([a-f0-9]{64})(?:;|$)/)?.[1];
       if(!browser || typeof body.state!=="string") return reply("expired");
@@ -46,7 +52,7 @@ export async function POST(req:Request) {
       const outcome=await flow.finishLink(params,browser,authorization);
       return reply(outcome.step==="linked"?"linked":"rejected",flow.clearCookie);
     }
-    const proof={authorization,password:body.password,code:body.code};
+    const proof={authorization,password:body.password,emailCode:body.emailCode,code:body.code};
     if(body.action==="unlink") return reply(await flow.unlink(proof)?"unlinked":"rejected",flow.clearCookie);
     if(body.action==="begin"){
       const {url,cookie}=await flow.beginLink(proof);

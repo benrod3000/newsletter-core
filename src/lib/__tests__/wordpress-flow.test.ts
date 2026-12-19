@@ -1,7 +1,8 @@
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {wordpressFlow} from "../wordpress-flow";
 import {createClientJWT} from "../jwt";
-const mocks=vi.hoisted(()=>({limit:vi.fn(),password:vi.fn(),otp:vi.fn()}));
+const mocks=vi.hoisted(()=>({send:vi.fn(),limit:vi.fn(),password:vi.fn(),otp:vi.fn()}));
+vi.mock("../email-sender",()=>({sendTransactionalEmail:mocks.send}));
 vi.mock("../rate-limit",()=>({rateLimit:mocks.limit}));
 vi.mock("../totp",()=>({verifyTOTP:mocks.otp}));
 vi.mock("../demo",()=>({isDemoAccount:(email:string)=>email==="demo@example.invalid"}));
@@ -70,4 +71,39 @@ it.each(["beginLink","unlink"] as const)("requires current password, second fact
   expect(query.eq).toHaveBeenCalledWith("is_active",true);
   expect(mocks.limit).toHaveBeenCalledWith("wp-link:"+member,5,5/300,"closed");
   expect(rpc).toHaveBeenCalledTimes(1);
+});
+
+it("only sends to a passwordless member and binds the code to one action and session",async()=>{
+  const {flow,user}=fixture();
+  const proof=credentials();
+  expect(await flow.sendCode(proof.authorization,"link")).toBe(false);
+  expect(mocks.send).not.toHaveBeenCalled();
+  user.password_hash="oauth:12345678-1234-4123-8123-123456789abc";
+  mocks.send.mockResolvedValue(true);
+  expect(await flow.sendCode(proof.authorization,"link")).toBe(true);
+  const mail=mocks.send.mock.calls[0][0];
+  expect(mail.to).toBe(email);
+  const emailCode=mail.text.match(/\b\d{8}\b/)[0];
+  await expect(flow.unlink({...proof,emailCode})).rejects.toThrow();
+  await expect(flow.beginLink({...credentials(600),emailCode})).rejects.toThrow();
+  await expect(flow.beginLink({...proof,emailCode,code:undefined})).rejects.toThrow();
+  await expect(flow.beginLink({...proof,emailCode})).resolves.toHaveProperty("url");
+  await expect(flow.beginLink({...proof,emailCode})).rejects.toThrow();
+  expect(mocks.password).not.toHaveBeenCalled();
+});
+it("invalidates failed deliveries and limits mail requests",async()=>{
+  const {flow,user}=fixture();
+  user.password_hash="oauth:12345678-1234-4123-8123-123456789abc";
+  const proof=credentials();
+  mocks.limit.mockResolvedValueOnce({allowed:false});
+  expect(await flow.sendCode(proof.authorization,"unlink")).toBe(false);
+  expect(mocks.send).not.toHaveBeenCalled();
+  mocks.send.mockResolvedValueOnce(false);
+  expect(await flow.sendCode(proof.authorization,"unlink")).toBe(false);
+  const emailCode=mocks.send.mock.calls[0][0].text.match(/\b\d{8}\b/)[0];
+  await expect(flow.unlink({...proof,emailCode})).rejects.toThrow();
+  mocks.send.mockResolvedValueOnce(true);
+  expect(await flow.sendCode(proof.authorization,"unlink")).toBe(true);
+  const next=mocks.send.mock.calls[1][0].text.match(/\b\d{8}\b/)[0];
+  expect(await flow.unlink({...proof,emailCode:next})).toBe(true);
 });
