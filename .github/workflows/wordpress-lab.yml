@@ -1,0 +1,34 @@
+name: WordPress identity checks
+on:
+  pull_request:
+    paths:
+      - 'supabase/migrations/20261219002000_wordpress_identity.sql'
+      - 'scripts/wordpress-lab/**'
+      - 'src/lib/wordpress*.ts'
+      - '.github/workflows/wordpress-lab.yml'
+permissions:
+  contents: read
+jobs:
+  migration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local-test-only
+          POSTGRES_DB: placement_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d placement_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm install --prefix scripts/wordpress-lab --no-save --ignore-scripts pg@8.16.3
+      - run: node --test scripts/wordpress-lab/storage.mjs
