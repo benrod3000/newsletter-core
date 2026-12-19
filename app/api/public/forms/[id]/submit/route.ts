@@ -344,6 +344,23 @@ export async function POST(
     return saveFailed();
   }
 
+  // Count the saved response independently of the outcome of the email request.
+  try {
+    const { error: eventError } = await supabase.from("widget_events").insert({
+      widget_id: widget.id,
+      workspace_id: workspaceId,
+      event_type: "submission",
+      subscriber_id: subscriberId,
+      occurred_at: new Date().toISOString(),
+    });
+
+    if (eventError) {
+      logError(eventError, { route: "public.forms.submit.event", widgetId: id });
+    }
+  } catch (error) {
+    logError(error, { route: "public.forms.submit.event", widgetId: id });
+  }
+
   // Someone who has unsubscribed or bounced must not be mailed again just
   // because they hit a form, so the delivery email is skipped for them. The submission is still recorded above - it happened, and
   // hiding it would make the widget's conversion numbers wrong.
@@ -360,58 +377,65 @@ export async function POST(
     // Only lead magnets. A coupon widget stores its code in this same column and
     // shows it on screen, and a feedback widget has nothing to deliver.
     if (downloadUrl && widget.type === "lead_magnet") {
-      // The workspace's logo and colours, so the first email a subscriber ever
-      // gets looks like the site they signed up on. A failed read is not worth
-      // blocking delivery over - resolveBranding falls back to the defaults.
-      const { data: brandRow } = await supabase
-        .from("clients")
-        .select(BRANDING_COLUMNS)
-        .eq("id", workspaceId)
-        .maybeSingle();
+      try {
+        // The workspace's logo and colours, so the first email a subscriber ever
+        // gets looks like the site they signed up on. A failed read is not worth
+        // blocking delivery over - resolveBranding falls back to the defaults.
+        const { data: brandRow } = await supabase
+          .from("clients")
+          .select(BRANDING_COLUMNS)
+          .eq("id", workspaceId)
+          .maybeSingle();
 
-      const { data: savedPermission, error: permissionError } = await supabase
-        .from("subscribers")
-        .select("consent_analytics_tracking")
-        .eq("id", subscriberId)
-        .eq("workspace_id", workspaceId)
-        .eq("suppressed", false)
-        .maybeSingle();
-      const result = await sendLeadMagnetEmail({
-        trackingAllowed: permission.consent_analytics_tracking && !permissionError && savedPermission?.consent_analytics_tracking === true,
-        email,
-        subscriberId,
-        leadUrl: downloadUrl,
-        leadTitle,
-        branding: resolveBranding(brandRow),
-        unsubscribeToken,
-        baseUrl: getApiBaseUrl(req),
-        audienceName: widget.name,
-        emailSubject: widget.email_subject,
-        emailBody: widget.email_body,
-        emailHeading: widget.email_heading,
-      });
-      leadMagnetSent = result.sent;
-      if (!result.sent) {
-        leadMagnetReason = result.reason;
-        logError(new Error("Lead magnet email not sent"), {
-          route: "public.forms.submit.lead-magnet",
-          widgetId: id,
-          reason: result.reason,
+        const { data: savedPermission, error: permissionError } = await supabase
+          .from("subscribers")
+          .select("consent_analytics_tracking")
+          .eq("id", subscriberId)
+          .eq("workspace_id", workspaceId)
+          .eq("email", email)
+          .eq("suppressed", false)
+          .maybeSingle();
+
+        // A suppressed, deleted or reassigned address no longer matches.
+        // A failed lookup also cannot establish that it is safe to send.
+        if (permissionError || !savedPermission) {
+          if (permissionError) {
+            logError(permissionError, { route: "public.forms.submit.recheck", widgetId: id });
+          }
+          leadMagnetReason = "Email delivery unavailable.";
+        } else {
+          const result = await sendLeadMagnetEmail({
+            trackingAllowed: permission.consent_analytics_tracking && savedPermission.consent_analytics_tracking === true,
+            email,
+            subscriberId,
+            leadUrl: downloadUrl,
+            leadTitle,
+            branding: resolveBranding(brandRow),
+            unsubscribeToken,
+            baseUrl: getApiBaseUrl(req),
+            audienceName: widget.name,
+            emailSubject: widget.email_subject,
+            emailBody: widget.email_body,
+            emailHeading: widget.email_heading,
+          });
+          leadMagnetSent = result.sent;
+          if (!result.sent) {
+            leadMagnetReason = result.reason;
+            logError(new Error("Lead magnet email not sent"), {
+              route: "public.forms.submit.lead-magnet",
+              widgetId: id,
+              reason: result.reason,
+            });
+          }
+        }
+      } catch {
+        // Provider acceptance may be unknown. Never retry a saved attempt here.
+        leadMagnetReason = "Email delivery could not be confirmed.";
+        logError(new Error("Delivery outcome unknown"), {
+          route: "public.forms.submit.lead-magnet", widgetId: id,
         });
       }
     }
-  }
-
-  const { error: eventError } = await supabase.from("widget_events").insert({
-    widget_id: widget.id,
-    workspace_id: workspaceId,
-    event_type: "submission",
-    subscriber_id: subscriberId,
-    occurred_at: new Date().toISOString(),
-  });
-
-  if (eventError) {
-    logError(eventError, { route: "public.forms.submit.event", widgetId: id });
   }
 
   // The client renders the coupon code or download link from this. It is
