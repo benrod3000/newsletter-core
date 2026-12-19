@@ -89,5 +89,12 @@ export async function GET(
     logError(eventError, { route: "public.forms.get.impression", widgetId: id });
   }
 
-  return NextResponse.json({ widget: { ...safeWidget, sms_enabled: smsEnabled() } }, { status: 200, headers: CORS_HEADERS });
+  let placement = null;
+  if (process.env.PLACEMENT_VERIFICATION === "true" && workspaceId) {
+    try {
+      const result = await supabase.rpc("placement_action", { op:"read", ws:workspaceId, form_id_arg:data.id, actor:"00000000-0000-0000-0000-000000000000", payload:{} });
+      if (!result.error) placement = result.data;
+    } catch { /* Preserve the original form if styling is unavailable. */ }
+  }
+  return NextResponse.json({ widget: { ...safeWidget, ...(placement ? {verified_placement:placement} : {}), sms_enabled: smsEnabled() } }, { status: 200, headers: CORS_HEADERS });
 }

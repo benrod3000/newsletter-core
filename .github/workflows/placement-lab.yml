@@ -2,6 +2,7 @@ name: Placement database checks
 on:
   pull_request:
     paths:
+      - 'supabase/migrations/20261219001000_placement_approval.sql'
       - 'scripts/domain-lab/**'
       - 'src/lib/placement-domain.ts'
       - '.github/workflows/placement-lab.yml'
@@ -19,7 +20,7 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U postgres -d delivery_test"
+          --health-cmd "pg_isready -U postgres -d placement_test"
           --health-interval 5s --health-timeout 5s --health-retries 10
     timeout-minutes: 5
     steps:
@@ -30,4 +31,4 @@ jobs:
         with:
           node-version: 24
       - run: npm install --prefix scripts/domain-lab --no-save --ignore-scripts pg@8.16.3
-      - run: node --test scripts/domain-lab/verify.mjs
+      - run: node --test scripts/domain-lab/verify.mjs scripts/domain-lab/storage.mjs
