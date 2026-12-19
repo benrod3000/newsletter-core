@@ -4,6 +4,10 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 18, 2026
 
+### Placement verification draft
+
+- Owner-only verification and revocation, with server-issued placement metadata for approved forms. Off unless PLACEMENT_VERIFICATION=true. Review migration and regenerate types before activation. One exact origin per form, 15-minute challenges and 30-day approvals. No rollout yet.
+
 ### Placement verification prototype
 
 - Add an isolated DNS TXT verification service and tests. No runtime route or migration. Requires a transactional owner-scoped store and abuse controls before activation.
