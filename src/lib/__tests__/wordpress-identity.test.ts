@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { wordpressIdentity } from "../wordpress-identity";
+import { wordpressIdentity, wordpressNextStep } from "../wordpress-identity";
 
 const client = {clientId:"123",secret:"private-example",redirectUri:"https://example.invalid/callback"};
 const adapter = wordpressIdentity(client);
@@ -27,14 +27,14 @@ it("asks only for identity and returns no token or site rights",async()=>{
   expect(request).toHaveBeenCalledTimes(2);
 });
 it("rejects denial, duplicate codes and unrelated state before exchange",async()=>{
-  const {request,finish,query} = setup(profile);
   for (const key of ["state","code","error"]) {
+    const {request,finish,query} = setup(profile);
     const copy=new URLSearchParams(query);
     if (key==="state") copy.set(key,"f".repeat(64));
     else copy.append(key,"denied");
     await expect(finish(copy)).rejects.toThrow();
+    expect(request).not.toHaveBeenCalled();
   }
-  expect(request).not.toHaveBeenCalled();
 });
 it.each([{verified:false},{verified:"true"},{ID:0},{email:"invalid"}])("rejects invalid profiles %j",async patch=>{
   const {finish,query}=setup({...profile,...patch});
@@ -44,4 +44,23 @@ it("does not expose provider failures",async()=>{
   const {request,finish,query}=setup(profile);
   request.mockReset().mockRejectedValueOnce(new Error(client.secret));
   await expect(finish(query)).rejects.toThrow(/^WordPress.com identity could not be verified$/);
+});
+
+const identity={provider:"wordpress.com",subject:"42",email:"Test@example.invalid"} as const;
+const member={id:"m",workspace_id:"w",is_active:true,totp_enabled:true,role:"editor"};
+it("never links an existing account by email alone",async()=>{
+  const directory={bySubject:async()=>[],emailInUse:vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false)};
+  expect(await wordpressNextStep(identity,directory)).toEqual({step:"sign-in-to-link"});
+  expect(directory.emailInUse).toHaveBeenCalledWith("test@example.invalid");
+  expect(await wordpressNextStep(identity,directory)).toEqual({step:"confirm-signup"});
+});
+it("preserves MFA and never falls back to email for disabled or ambiguous links",async()=>{
+  const directory={bySubject:vi.fn().mockResolvedValueOnce([member])
+    .mockResolvedValueOnce([{...member,is_active:false}]).mockResolvedValueOnce([member,member])
+    .mockResolvedValueOnce([{...member,totp_enabled:false}]),emailInUse:vi.fn()};
+  for (const step of ["require-totp","unavailable","unavailable","continue-login"]) {
+    expect((await wordpressNextStep(identity,directory)).step).toBe(step);
+  }
+  expect(directory.bySubject).toHaveBeenCalledWith("wordpress.com","42");
+  expect(directory.emailInUse).not.toHaveBeenCalled();
 });

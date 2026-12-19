@@ -55,3 +55,27 @@ export function wordpressIdentity(client: Client) {
   }
   return {begin, finish};
 }
+
+type Membership = { id:string; workspace_id:string; is_active:boolean; totp_enabled:boolean; role:string };
+type IdentityDirectory = {
+  bySubject(provider:Identity["provider"], subject:string): Promise<Membership[]>;
+  emailInUse(normalizedEmail:string): Promise<boolean>;
+};
+
+// A decision only. Never create a session, link accounts, or grant site access here.
+// New signups must recheck uniqueness transactionally when the user confirms.
+export async function wordpressNextStep(identity: Identity, directory: IdentityDirectory) {
+  const matches = await directory.bySubject(identity.provider,identity.subject);
+  if (matches.length === 0) {
+    const existing = await directory.emailInUse(identity.email.trim().toLowerCase());
+    if (existing === false) return {step:"confirm-signup"} as const;
+    return {step:"sign-in-to-link"} as const;
+  }
+  const member = matches[0];
+  if (matches.length !== 1 || member?.is_active !== true || !member.id || !member.workspace_id ||
+      !["owner","editor","viewer"].includes(member.role) || typeof member.totp_enabled !== "boolean") {
+    return {step:"unavailable"} as const;
+  }
+  return {step:member.totp_enabled ? "require-totp" : "continue-login",
+    membershipId:member.id, workspaceId:member.workspace_id} as const;
+}
