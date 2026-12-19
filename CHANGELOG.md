@@ -4,6 +4,10 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 18, 2026
 
+### WordPress.com Connect prototype
+
+- Added an isolated identity adapter, account selection rules and mocked tests. No routes, credentials, site permissions or account changes. Requires browser-bound single-use state storage and explicit account linking before activation.
+
 ### Placement verification draft
 
 - The issuing owner can resume or cancel a pending challenge without revoking the approved site.
