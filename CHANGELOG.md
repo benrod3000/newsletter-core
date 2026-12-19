@@ -2,6 +2,10 @@
 
 The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
 
+## December 19, 2026
+
+- Added an isolated WordPress callback routing check. WORDPRESS_LINK_PREFLIGHT=true accepts cancellation callbacks without provider credentials and disables all account actions, even when the normal linking flag is on.
+
 ## December 18, 2026
 
 ### WordPress.com Connect prototype
