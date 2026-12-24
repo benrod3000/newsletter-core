@@ -261,7 +261,7 @@ export async function POST(
     if (prior.data) return replay();
   }
 
-  const { subscriberId, suppressed, unsubscribeToken, error: subscriberError } = await resolveSubscriber({
+  const { subscriberId, createdContact, suppressed, unsubscribeToken, error: subscriberError } = await resolveSubscriber({
     supabase,
     workspaceId,
     email,
@@ -353,6 +353,7 @@ export async function POST(
       workspace_id: workspaceId,
       event_type: "submission",
       link_source: formLinkSource(body.link_source),
+      created_contact: createdContact ?? null,
       subscriber_id: subscriberId,
       occurred_at: new Date().toISOString(),
     });
@@ -503,6 +504,7 @@ async function resolveSubscriber({
   permission: ReturnType<typeof newCapturePermission>;
 }): Promise<{
   subscriberId: string | null;
+  createdContact?: boolean;
   suppressed: boolean;
   unsubscribeToken: string | null;
   error: unknown;
@@ -551,6 +553,7 @@ async function resolveSubscriber({
     if (!createError && newSub) {
       return {
         subscriberId: newSub.id,
+        createdContact: true,
         suppressed: false,
         unsubscribeToken: newSub.unsubscribe_token,
         error: null,
@@ -632,6 +635,7 @@ async function resolveSubscriber({
 
   return {
     subscriberId: current.id,
+    createdContact: false,
     suppressed: current.suppressed === true,
     unsubscribeToken: current.unsubscribe_token,
     error: null,

@@ -4,7 +4,7 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 24, 2026
 
-- Record optional, allowlisted form link labels and report submission totals by link. Apply the link_source migration before deploying the submit endpoint.
+- Separate new contacts, existing matches and unclassified historical submissions by link. Record optional, allowlisted form link labels and report submission totals by link. Apply the link_source migration before deploying the submit endpoint.
 
 ## December 18, 2026
 

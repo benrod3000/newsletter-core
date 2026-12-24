@@ -1209,6 +1209,7 @@ export type Database = {
       }
       widget_events: {
         Row: {
+          created_contact: boolean | null
           link_source: string | null
           event_type: string
           id: string
@@ -1218,6 +1219,7 @@ export type Database = {
           workspace_id: string
         }
         Insert: {
+          created_contact?: boolean | null
           link_source?: string | null
           event_type: string
           id?: string
@@ -1227,6 +1229,7 @@ export type Database = {
           workspace_id: string
         }
         Update: {
+          created_contact?: boolean | null
           link_source?: string | null
           event_type?: string
           id?: string
