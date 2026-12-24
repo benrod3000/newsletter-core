@@ -1,3 +1,4 @@
+import { fetchAllRows } from "@/lib/paginate";
 import { NextRequest, NextResponse } from "next/server";
 import { isUuid } from "@/lib/route-params";
 import { getSupabaseClient } from "@/lib/supabase";
@@ -60,36 +61,34 @@ export async function GET(
   }
 
   const supabase = getSupabaseClient();
-  let subscriberQuery = supabase
-    .from("subscribers")
-    .select(SUBJECT_FIELDS)
-    .eq("id", id)
-    .single();
-
-  if (admin.role !== "owner" && admin.clientId) {
-    subscriberQuery = supabase
-      .from("subscribers")
-      .select(SUBJECT_FIELDS)
-      .eq("id", id)
-      .eq("workspace_id", admin.clientId)
-      .single();
-  }
+  const subscriberQuery = supabase.from("subscribers").select(SUBJECT_FIELDS).eq("id", id).single();
 
   const { data: subscriber, error: subscriberError } = await subscriberQuery;
   if (subscriberError || !subscriber || !subscriber.workspace_id) {
     return NextResponse.json({ error: "Subscriber not found." }, { status: 404 });
   }
 
-  const { data: events, error: eventsError } = await supabase
-    .from("campaign_events")
-    .select(EVENT_FIELDS)
-    .eq("subscriber_id", id)
-    .eq("workspace_id", subscriber.workspace_id)
-    .order("occurred_at", { ascending: false });
-
-  if (eventsError) {
-    console.error("Failed to load subscriber events", { subscriberId: id, error: eventsError.message });
+  const workspaceId = subscriber.workspace_id;
+  const events = await fetchAllRows((after, size) => {
+    let q = supabase.from("campaign_events").select(EVENT_FIELDS)
+      .eq("subscriber_id", id).eq("workspace_id", workspaceId).order("id").limit(size);
+    if (after !== null) q = q.gt("id", String(after));
+    return q;
+  }, { hardCap: 10000 }).catch(error => {
+    console.error("Failed to load subscriber events", { subscriberId: id, error });
+    return null;
+  });
+  if (!events) {
     return NextResponse.json({ error: "Export failed; no partial export returned" }, { status: 500 });
+  }
+  const json = JSON.stringify({
+    exportedAt: new Date().toISOString(),
+    subscriber,
+    events: events.sort((a, b) => b.occurred_at.localeCompare(a.occurred_at)),
+    export_scope: { ...EXPORT_NOTICE, legacy_subscriber_and_events_only: true },
+  });
+  if (new TextEncoder().encode(json).length > 3500000) {
+    return NextResponse.json({ error: "Export exceeds synchronous download limit; contact support for a complete export" }, { status: 413 });
   }
 
   await logGdprAuditEvent({
@@ -102,12 +101,7 @@ export async function GET(
     adminRole: admin.role,
   });
 
-  return NextResponse.json({
-    exportedAt: new Date().toISOString(),
-    subscriber,
-    events: events ?? [],
-    export_scope: { ...EXPORT_NOTICE, legacy_subscriber_and_events_only: true },
-  }, { headers: { "Cache-Control": "no-store" } });
+  return new NextResponse(json, { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 }
 
 export async function DELETE(

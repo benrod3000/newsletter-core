@@ -3,7 +3,7 @@ import { NextRequest } from "next/server";
 
 const state = vi.hoisted(() => ({
   role: "owner", calls: [] as { table: string; fields: string; filters: Record<string, unknown>; service: boolean }[],
-  fail: "", found: true, writes: 0,
+  fail: "", found: true, writes: 0, eventCount: 1, failLater: false,
 }));
 const WS = "11111111-1111-4111-8111-111111111111";
 const SUB = "22222222-2222-4222-8222-222222222222";
@@ -42,10 +42,14 @@ function query(service: boolean) {
         { id: "c", ...linked, subscriber_id: null, email: "detached@example.invalid" },
       ],
     };
+    let after: string | null = null;
+    let limit = Infinity;
     function result() {
       if (table === state.fail) return { data: null, error: { message: "synthetic failure" } };
+      if (table === "campaign_events" && state.failLater && after !== null) return { data: null, error: { message: "later page failed" } };
+      if (table === "campaign_events" && state.eventCount !== 1) rows[table] = Array.from({ length: state.eventCount }, (_, i) => ({ ...linked, id: String(i).padStart(6, "0"), occurred_at: stamp, event_type: "click" }));
       const matched = (rows[table] ?? []).filter(row =>
-        Object.entries(call.filters).every(([key, value]) => row[key] === value));
+        Object.entries(call.filters).every(([key, value]) => row[key] === value) && (after === null || String(row.id) > after)).slice(0, limit);
       const fields = call.fields.split(",").map(field => field.trim());
       return { data: matched.map(row => fields.includes("*") ? row :
         Object.fromEntries(Object.entries(row).filter(([key]) => fields.includes(key)))), error: null };
@@ -53,7 +57,7 @@ function query(service: boolean) {
     const q = {
       select: (fields: string) => { call.fields = fields; return q; },
       eq: (key: string, value: unknown) => { call.filters[key] = value; return q; },
-      order: () => q, limit: () => q, gt: () => q,
+      order: () => q, limit: (size: number) => { limit = size; return q; }, gt: (_key: string, value: string) => { after = value; return q; },
       maybeSingle: () => { const r = result(); return { data: state.found ? r.data?.[0] ?? null : null, error: r.error }; },
       single: () => { const r = result(); return { data: r.data?.[0] ?? null, error: r.error }; },
       then: (resolve: (value: ReturnType<typeof result>) => unknown) => Promise.resolve(result()).then(resolve),
@@ -70,7 +74,7 @@ const workspaceExport = (subscriberId = SUB) => workspaceGET(req, { params: Prom
 const adminExport = () => adminGET(req, { params: Promise.resolve({ id: SUB }) });
 
 beforeEach(() => {
-  state.role = "owner"; state.calls = []; state.fail = ""; state.found = true; state.writes = 0;
+  state.role = "owner"; state.calls = []; state.fail = ""; state.found = true; state.writes = 0; state.eventCount = 1; state.failLater = false;
 });
 describe("contact privacy downloads", () => {
   it("uses explicit projections and only exports linked subject records", async () => {
@@ -129,6 +133,22 @@ describe("contact privacy downloads", () => {
     const res = await adminExport();
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "Export failed; no partial export returned" });
+    expect(state.writes).toBe(0);
+  });
+  it("walks beyond the database row ceiling", async () => {
+    state.eventCount = 1001;
+    const res = await adminExport();
+    expect(res.status).toBe(200);
+    expect((await res.json()).events).toHaveLength(1001);
+    expect(state.calls.filter(call => call.table === "campaign_events")).toHaveLength(2);
+  });
+  it("fails closed when a later page fails or the cap is exceeded", async () => {
+    state.eventCount = 1001;
+    state.failLater = true;
+    expect((await adminExport()).status).toBe(500);
+    state.failLater = false;
+    state.eventCount = 10001;
+    expect((await adminExport()).status).toBe(500);
     expect(state.writes).toBe(0);
   });
   it("also excludes unsafe fields from the legacy admin download", async () => {

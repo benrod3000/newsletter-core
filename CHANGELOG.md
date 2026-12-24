@@ -11,7 +11,7 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ### Narrower contact privacy downloads
 
-- Use explicit fields for workspace and legacy admin contact exports; exclude subscriber action tokens, unreviewed URL/event metadata and internal note author IDs. Preserve existing workspace scoping, raw subject network fields and allowlisted network geography. Label downloads as partial subject-record exports, not complete access responses. Legacy admin downloads require owner access, return generic errors on event-read failures, and are no-store. Related detached records, retention and reviewed-request workflows remain unresolved. No schema migration or deletion.
+- Use explicit fields for workspace and legacy admin contact exports; exclude subscriber action tokens, unreviewed URL/event metadata and internal note author IDs. Preserve existing workspace scoping, raw subject network fields and allowlisted network geography. Label downloads as partial subject-record exports, not complete access responses. Legacy admin downloads require owner access, return generic errors on event-read failures, and are no-store. Legacy event reads use bounded keyset pagination and reject oversized responses rather than silently truncating. Related detached records, retention and reviewed-request workflows remain unresolved. No schema migration or deletion.
 
 ### Current tracking permission coverage
 
