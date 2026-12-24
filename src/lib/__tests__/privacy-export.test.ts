@@ -118,6 +118,19 @@ describe("contact privacy downloads", () => {
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "Export failed; no partial export returned" });
   });
+  it.each(["viewer", "editor"])("blocks legacy %s before any subject reads", async role => {
+    state.role = role;
+    expect((await adminExport()).status).toBe(403);
+    expect(state.calls).toEqual([]);
+    expect(state.writes).toBe(0);
+  });
+  it("does not disclose database errors or return partial legacy exports", async () => {
+    state.fail = "campaign_events";
+    const res = await adminExport();
+    expect(res.status).toBe(500);
+    expect(await res.json()).toEqual({ error: "Export failed; no partial export returned" });
+    expect(state.writes).toBe(0);
+  });
   it("also excludes unsafe fields from the legacy admin download", async () => {
     const res = await adminExport();
     expect(res.status).toBe(200);

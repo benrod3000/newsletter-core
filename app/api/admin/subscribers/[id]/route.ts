@@ -50,8 +50,8 @@ export async function GET(
 ) {
   const admin = getAdminContextFromHeaders(req.headers);
   if (!admin) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
-  if (admin.role !== "owner" && !admin.clientId) {
-    return NextResponse.json({ error: "Workspace scope required." }, { status: 403 });
+  if (admin.role !== "owner") {
+    return NextResponse.json({ error: "Forbidden." }, { status: 403 });
   }
 
   const { id } = await params;
@@ -88,7 +88,8 @@ export async function GET(
     .order("occurred_at", { ascending: false });
 
   if (eventsError) {
-    return NextResponse.json({ error: `Failed to load subscriber events: ${eventsError.message}` }, { status: 500 });
+    console.error("Failed to load subscriber events", { subscriberId: id, error: eventsError.message });
+    return NextResponse.json({ error: "Export failed; no partial export returned" }, { status: 500 });
   }
 
   await logGdprAuditEvent({
