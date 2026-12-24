@@ -3,6 +3,22 @@
 The legacy administrator DELETE endpoint is not yet an atomic erasure workflow.
 Do not treat the current draft as a complete compliance solution.
 
+## Release decision on December 24, 2026
+
+Hold the production erasure workflow. The passing CI prototype uses synthetic data. It is absent from the deployed API.
+
+| Acceptance criterion | Evidence and remaining work |
+| --- | --- |
+| 1. Workspace isolation | Scoped-owner handler tests and disposable cross-workspace denial pass. Recheck after wiring the RPC. |
+| 2. Audit failure | Database rollback passes. The legacy route still writes separately. |
+| 3. Active sends | Both enqueue lock orders pass. Existing delivery rows require review. Verify every other writer and provider reconciliation before adoption. |
+| 4. Repeated deletion | One audit on retry in the prototype. Verify the API response after integration. |
+| 5. Retention | Open. Approve record categories, expiry, provider handling and historical audit cleanup before removing anything. |
+| 6. Export safety | Explicit fields are tested. Review free text and detached records before releasing an individual response. |
+| 7. Reimport | Retained exact matches pass. Mixed-case handling is experimental. Fully erased opt-outs require a policy and a durable suppression mechanism. |
+
+Before release, run the aggregate inventory with authorized visibility, resolve duplicate groups, test the actual application writers against a disposable schema and rerun the seven criteria. No live inventory, deletion, or migration is part of this checklist.
+
 ## Required transaction design
 
 - Authorize the actor and verify the subscriber's workspace before mutation.
