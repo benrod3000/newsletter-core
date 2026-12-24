@@ -34,3 +34,8 @@ Retention periods, legal basis for minimal suppression identifiers, provider-sid
 ## Download boundary (release candidate)
 
 Both download routes require owner access. Legacy export and deletion require an owner and honor any signed workspace restriction. Unscoped global owners retain access across workspaces. The workspace owner download covers linked contact records only; the legacy admin download covers contact and campaign events only. Neither is a complete subject-access response. Explicit column selections exclude confirmation and unsubscribe tokens; unreviewed event URLs/metadata and full referrer/landing URLs are omitted because they may contain unrelated identifiers or secrets. Known network geography is projected from JSON; raw subject IP and user agent remain in this authorized export. Notes and other entered text may contain third-party information and still require review before forwarding. A separately verified, scoped process is needed to locate detached rows, review excluded fields and other records, resolve changed addresses and produce a complete response when appropriate. Do not match detached records by unverified email alone. The retention rules and non-atomic deletion sequence remain unchanged.
+
+
+## Transaction proof
+
+scripts/sql/test-contact-erasure.sql creates a temporary service-only prototype inside a rolled-back CI transaction. It exercises workspace scoping, suppression refusal, audit failure rollback, event redaction and repeated deletion. It refuses existing delivery rows. This check cannot prevent concurrent enqueue because the original recipient table has no subscriber foreign key. Coordinate enqueue and dispatch before adoption. No application route calls this function.
