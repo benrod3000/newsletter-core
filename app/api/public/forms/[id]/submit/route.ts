@@ -1,3 +1,4 @@
+import { formLinkSource } from "@/lib/form-link-source";
 import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
@@ -85,6 +86,7 @@ export async function POST(
   }
 
   let body: {
+    link_source?: unknown;
     attempt_id?: string;
     email?: string;
     first_name?: string;
@@ -350,6 +352,7 @@ export async function POST(
       widget_id: widget.id,
       workspace_id: workspaceId,
       event_type: "submission",
+      link_source: formLinkSource(body.link_source),
       subscriber_id: subscriberId,
       occurred_at: new Date().toISOString(),
     });

@@ -1209,6 +1209,7 @@ export type Database = {
       }
       widget_events: {
         Row: {
+          link_source: string | null
           event_type: string
           id: string
           occurred_at: string | null
@@ -1217,6 +1218,7 @@ export type Database = {
           workspace_id: string
         }
         Insert: {
+          link_source?: string | null
           event_type: string
           id?: string
           occurred_at?: string | null
@@ -1225,6 +1227,7 @@ export type Database = {
           workspace_id: string
         }
         Update: {
+          link_source?: string | null
           event_type?: string
           id?: string
           occurred_at?: string | null
@@ -1531,6 +1534,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      form_link_counts: {
+        Args: { p_workspace: string; p_start: string | null; p_end: string }
+        Returns: Json
+      }
       process_provider_suppression: {
         Args: { p_event_id: string; p_workspace_id: string; p_campaign_id: string | null; p_subscriber_id: string; p_email: string; p_event_type: string; p_occurred_at: string }
         Returns: string
