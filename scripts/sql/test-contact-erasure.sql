@@ -42,12 +42,28 @@ DECLARE
   w uuid := 'f0000000-0000-4000-8000-000000000002';
   s uuid := 'f0000000-0000-4000-8000-000000000003';
   failed_column text;
+  j uuid := gen_random_uuid();
 BEGIN
   IF has_function_privilege('anon','public.test_erase_contact(uuid,uuid,text)','EXECUTE')
      OR has_function_privilege('authenticated','public.test_erase_contact(uuid,uuid,text)','EXECUTE')
   THEN RAISE EXCEPTION 'unexpected execute privilege'; END IF;
   IF public.test_erase_contact(gen_random_uuid(),s,'fixture') IS DISTINCT FROM 'missing'
   THEN RAISE EXCEPTION 'scope failure'; END IF;
+  INSERT INTO public.campaign_jobs(id,campaign_id,workspace_id,total)
+    VALUES(j,'f0000000-0000-4000-8000-000000000004',w,1);
+  INSERT INTO public.campaign_job_recipients(job_id,subscriber_id,workspace_id) VALUES(j,s,w);
+  IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+  THEN RAISE EXCEPTION 'pending recipient ignored'; END IF;
+  UPDATE public.campaign_job_recipients SET dispatch_started_at=now() WHERE job_id=j AND subscriber_id=s;
+  IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+    OR NOT EXISTS (SELECT FROM public.campaign_job_recipients WHERE job_id=j AND subscriber_id=s
+      AND status='pending' AND dispatch_started_at IS NOT NULL)
+  THEN RAISE EXCEPTION 'uncertain dispatch lost'; END IF;
+  DELETE FROM public.campaign_jobs WHERE id=j;
+  UPDATE public.subscribers SET consent_email_marketing=false WHERE id=s;
+  IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+  THEN RAISE EXCEPTION 'opt-out ignored'; END IF;
+  UPDATE public.subscribers SET consent_email_marketing=true WHERE id=s;
   UPDATE public.subscribers SET suppressed=true WHERE id=s;
   IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
   THEN RAISE EXCEPTION 'suppression lost'; END IF;
