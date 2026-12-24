@@ -45,7 +45,8 @@ BEGIN
   INSERT INTO public.campaign_jobs(id,campaign_id,workspace_id,total)
     VALUES(j,'f0000000-0000-4000-8000-000000000004',w,1);
   IF public.enqueue_campaign_recipients(j,w) IS DISTINCT FROM 0
-     OR EXISTS (SELECT FROM public.campaign_job_recipients WHERE job_id=j)
+  THEN RAISE EXCEPTION 'expected no eligible recipients'; END IF;
+  IF EXISTS (SELECT FROM public.campaign_job_recipients WHERE job_id=j)
   THEN RAISE EXCEPTION 'reimport queued an unsubscribed address'; END IF;
   DELETE FROM public.campaign_jobs WHERE id=j;
   -- Test a normalized conflict target separately from the existing CSV code.
@@ -65,7 +66,9 @@ BEGIN
   INSERT INTO public.campaign_jobs(id,campaign_id,workspace_id,total)
     VALUES(j,'f0000000-0000-4000-8000-000000000004',w,1);
   IF public.enqueue_campaign_recipients(j,w) IS DISTINCT FROM 1
-    OR NOT EXISTS (SELECT FROM public.campaign_job_recipients r JOIN public.subscribers x
+  THEN RAISE EXCEPTION 'expected one eligible recipient'; END IF;
+  -- Inspect the new rows in a fresh statement after enqueue has completed.
+  IF NOT EXISTS (SELECT FROM public.campaign_job_recipients r JOIN public.subscribers x
       ON x.id=r.subscriber_id WHERE r.job_id=j AND x.workspace_id=w AND x.email='ci-webhook+tour@example.invalid')
   THEN RAISE EXCEPTION 'expected only the distinct plus address'; END IF;
   DELETE FROM public.campaign_jobs WHERE id=j;
