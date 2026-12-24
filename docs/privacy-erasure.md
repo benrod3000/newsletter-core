@@ -45,3 +45,7 @@ Both CSV imports ignore conflicts on workspace and email. The disposable test si
 scripts/test-contact-erasure.py runs the SQL assertions with rollback, then commits synthetic fixtures only in the disposable CI database after type generation. The workflow destroys that database. Never run the fixture on a shared database.
 
 The prototype takes key-share locks in subscriber ID order during enqueue. Erasure takes a conflicting update lock and refuses any existing recipient. Two sessions must actually block each other. Enqueue first should preserve the contact for review. Erasure first should leave zero recipients. The proof covers this enqueue function only. Before adoption review other writers, bulk enqueue performance, historical recipient retention and opt-out preservation. No application route or migration uses this prototype.
+
+## Automatic cleanup
+
+New cleanup audit rows keep workspace and subscriber IDs, system actor, cutoff and reason without copying email. This pre-delete record documents an attempt. Use the separate deleted count for the result. Historical audit data, export logs and the retention period remain under review. No cleanup job is enabled by this change.

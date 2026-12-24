@@ -4,8 +4,9 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 24, 2026
 
-### Legacy contact privacy
+### Contact privacy
 
+- Omit raw email addresses from new automatic cleanup audit entries. Existing records are unchanged.
 - Block legacy admin deletion for suppressed contacts or missing email consent. Exercise reimport and campaign eligibility in disposable database checks.
 
 - Honor workspace restrictions on owner exports and deletion. Restrict deletion to owners and omit database error details from failure responses. Atomic erasure remains pending.
