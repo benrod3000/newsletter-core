@@ -29,7 +29,22 @@ BEGIN
   UPDATE public.subscribers SET suppressed=true WHERE id=s;
   IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
   THEN RAISE EXCEPTION 'suppression lost'; END IF;
-  UPDATE public.subscribers SET suppressed=false WHERE id=s;
+  -- Mirror both CSV routes' insert-only conflict policy with fresh attestation.
+  UPDATE public.subscribers SET consent_email_marketing=false, suppressed_reason='unsubscribe' WHERE id=s;
+  INSERT INTO public.subscribers(workspace_id,email,confirmed,consent_email_marketing,suppressed,consented_at,created_at)
+    VALUES(w,'ci-webhook@example.invalid',true,true,false,now(),now())
+    ON CONFLICT(workspace_id,email) DO NOTHING;
+  IF FOUND OR NOT EXISTS (SELECT FROM public.subscribers WHERE id=s AND workspace_id=w
+      AND suppressed AND suppressed_reason='unsubscribe' AND consent_email_marketing IS FALSE)
+  THEN RAISE EXCEPTION 'reimport lost unsubscribe'; END IF;
+  INSERT INTO public.campaign_jobs(id,campaign_id,workspace_id,total)
+    VALUES(j,'f0000000-0000-4000-8000-000000000004',w,1);
+  IF public.enqueue_campaign_recipients(j,w) IS DISTINCT FROM 0
+     OR EXISTS (SELECT FROM public.campaign_job_recipients WHERE job_id=j)
+  THEN RAISE EXCEPTION 'reimport queued an unsubscribed address'; END IF;
+  DELETE FROM public.campaign_jobs WHERE id=j;
+  -- Reset only this synthetic fixture for the rollback assertions.
+  UPDATE public.subscribers SET suppressed=false, suppressed_reason=NULL, consent_email_marketing=true WHERE id=s;
   BEGIN
     PERFORM public.test_erase_contact(w,s,NULL);
     RAISE EXCEPTION 'expected audit failure';

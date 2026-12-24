@@ -119,12 +119,17 @@ export async function DELETE(
   }
 
   const supabase = getSupabaseClient();
-  let subscriberQuery = supabase.from("subscribers").select("id, workspace_id").eq("id", id);
+  let subscriberQuery = supabase.from("subscribers").select("id, workspace_id, suppressed, consent_email_marketing").eq("id", id);
   if (admin.clientId) subscriberQuery = subscriberQuery.eq("workspace_id", admin.clientId);
 
   const { data: subscriber, error: subscriberError } = await subscriberQuery.single();
   if (subscriberError || !subscriber || !subscriber.workspace_id) {
     return NextResponse.json({ error: "Subscriber not found." }, { status: 404 });
+  }
+
+  // CSV imports preserve an opt-out only while the matching row survives.
+  if (subscriber.suppressed !== false || subscriber.consent_email_marketing !== true) {
+    return NextResponse.json({ error: "Suppression or missing email consent requires review before deletion." }, { status: 409 });
   }
 
   const { error: eventUpdateError } = await supabase
@@ -150,6 +155,8 @@ export async function DELETE(
     .delete()
     .eq("id", id)
     .eq("workspace_id", subscriber.workspace_id)
+    .eq("suppressed", false)
+    .eq("consent_email_marketing", true)
     .select("id");
 
   if (deleteError) {

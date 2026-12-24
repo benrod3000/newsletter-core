@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 const state = vi.hoisted(() => ({
-  scope: "", role: "owner", calls: [] as { table: string; fields: string; filters: Record<string, unknown>; service: boolean }[],
+  suppressed: false, consent: true, scope: "", role: "owner", calls: [] as { table: string; fields: string; filters: Record<string, unknown>; service: boolean }[],
   fail: "", found: true, writes: 0, eventCount: 1, failLater: false,
 }));
 const WS = "11111111-1111-4111-8111-111111111111";
@@ -30,7 +30,7 @@ function query(service: boolean) {
     const rows: Record<string, Record<string, unknown>[]> = {
       subscribers: [{ id: SUB, workspace_id: WS, email: "fan@example.invalid", confirmed: true,
         confirmation_token: "secret-confirm", unsubscribe_token: "secret-unsubscribe",
-        future_token: "secret-future", referrer: "secret-referrer", ip: "192.0.2.1", consent_email_marketing: true }],
+        future_token: "secret-future", referrer: "secret-referrer", ip: "192.0.2.1", consent_email_marketing: state.consent, suppressed: state.suppressed }],
       campaign_events: [{ id: "a", ...linked, occurred_at: stamp, event_type: "click", url: "secret-url", metadata: { key: "secret-event" } }],
       subscriber_tags: [{ id: 1, ...linked, tag: "merch", created_at: stamp }],
       subscriber_notes: [{ id: "a", ...linked, note: "prefers vinyl", created_at: stamp, created_by: "secret-author" }],
@@ -74,6 +74,8 @@ const workspaceExport = (subscriberId = SUB) => workspaceGET(req, { params: Prom
 const adminExport = () => adminGET(req, { params: Promise.resolve({ id: SUB }) });
 
 beforeEach(() => {
+  state.suppressed = false;
+  state.consent = true;
   state.scope = WS;
   state.role = "owner"; state.calls = []; state.fail = ""; state.found = true; state.writes = 0; state.eventCount = 1; state.failLater = false;
 });
@@ -84,6 +86,16 @@ describe("legacy contact permissions", () => {
     expect((await remove()).status).toBe(403);
     expect(state.calls).toHaveLength(0);
   });
+  it.each([[true, true], [false, false], [true, false]])(
+    "preserves the contact before redaction with suppression %s and consent %s",
+    async (suppressed, consent) => {
+      state.suppressed = suppressed;
+      state.consent = consent;
+      expect((await remove()).status).toBe(409);
+      expect(state.calls.map(c => c.table)).toEqual(["subscribers"]);
+      expect(state.writes).toBe(0);
+    }
+  );
   it("limits scoped owners to their workspace on both routes", async () => {
     state.scope = OTHER;
     expect((await adminExport()).status).toBe(404);
