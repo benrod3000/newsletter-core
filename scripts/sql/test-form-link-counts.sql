@@ -10,7 +10,7 @@ VALUES ('f0000000-0000-4000-8000-000000000003','f0000000-0000-4000-8000-00000000
 INSERT INTO public.widget_events(widget_id,workspace_id,event_type,link_source,created_contact,occurred_at)
 SELECT id,workspace_id,v.kind,v.source,v.created,v.stamp::timestamptz FROM public.widgets CROSS JOIN
 (VALUES ('submission','instagram-story',true,'2026-12-01'),('submission','instagram-story',false,'2026-12-02'),('submission',NULL,NULL,'2026-12-02'),
- ('impression',NULL,NULL,'2026-12-02'),('submission','qr',true,'2026-12-03')) v(kind,source,stamp)
+ ('impression',NULL,NULL,'2026-12-02'),('submission','qr',true,'2026-12-03')) v(kind,source,created,stamp)
 WHERE id='f0000000-0000-4000-8000-000000000003';
 SET LOCAL ROLE authenticated;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","workspace_id":"f0000000-0000-4000-8000-000000000002"}';
