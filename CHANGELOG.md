@@ -2,6 +2,12 @@
 
 The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
 
+## December 24, 2026
+
+### Legacy contact privacy
+
+- Honor workspace restrictions on owner exports and deletion. Restrict deletion to owners and omit database error details from failure responses. Atomic erasure remains pending.
+
 ## December 18, 2026
 
 ### Capture Form delivery checks

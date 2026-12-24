@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 
 const state = vi.hoisted(() => ({
-  role: "owner", calls: [] as { table: string; fields: string; filters: Record<string, unknown>; service: boolean }[],
+  scope: "", role: "owner", calls: [] as { table: string; fields: string; filters: Record<string, unknown>; service: boolean }[],
   fail: "", found: true, writes: 0, eventCount: 1, failLater: false,
 }));
 const WS = "11111111-1111-4111-8111-111111111111";
@@ -18,7 +18,7 @@ vi.mock("@/lib/with-workspace", () => ({
     },
 }));
 vi.mock("@/lib/admin-context", () => ({
-  getAdminContextFromHeaders: () => ({ username: "fixture", role: state.role, clientId: WS }),
+  getAdminContextFromHeaders: () => ({ username: "fixture", role: state.role, clientId: state.scope }),
 }));
 vi.mock("@/lib/supabase", () => ({ getSupabaseClient: () => ({ from: query(true) }) }));
 
@@ -67,14 +67,32 @@ function query(service: boolean) {
   };
 }
 import { GET as workspaceGET } from "../../../app/api/clients/[workspaceId]/gdpr/export/[subscriberId]/route";
-import { GET as adminGET } from "../../../app/api/admin/subscribers/[id]/route";
+import { GET as adminGET, DELETE as adminDELETE } from "../../../app/api/admin/subscribers/[id]/route";
 import { exportedNetworkGeography } from "../privacy-export";
 const req = new NextRequest("https://example.invalid/");
 const workspaceExport = (subscriberId = SUB) => workspaceGET(req, { params: Promise.resolve({ workspaceId: WS, subscriberId }) });
 const adminExport = () => adminGET(req, { params: Promise.resolve({ id: SUB }) });
 
 beforeEach(() => {
+  state.scope = WS;
   state.role = "owner"; state.calls = []; state.fail = ""; state.found = true; state.writes = 0; state.eventCount = 1; state.failLater = false;
+});
+describe("legacy contact permissions", () => {
+  const remove = () => adminDELETE(req, { params: Promise.resolve({ id: SUB }) });
+  it.each(["editor", "viewer"])("denies %s deletion before lookup", async role => {
+    state.role = role;
+    expect((await remove()).status).toBe(403);
+    expect(state.calls).toHaveLength(0);
+  });
+  it("limits scoped owners to their workspace on both routes", async () => {
+    state.scope = OTHER;
+    expect((await adminExport()).status).toBe(404);
+    expect((await remove()).status).toBe(404);
+    expect(state.calls.map(c => [c.table, c.filters])).toEqual(
+      Array(2).fill(["subscribers", { id: SUB, workspace_id: OTHER }])
+    );
+    expect(state.writes).toBe(0);
+  });
 });
 describe("contact privacy downloads", () => {
   it("uses explicit projections and only exports linked subject records", async () => {

@@ -61,9 +61,10 @@ export async function GET(
   }
 
   const supabase = getSupabaseClient();
-  const subscriberQuery = supabase.from("subscribers").select(SUBJECT_FIELDS).eq("id", id).single();
+  let subscriberQuery = supabase.from("subscribers").select(SUBJECT_FIELDS).eq("id", id);
+  if (admin.clientId) subscriberQuery = subscriberQuery.eq("workspace_id", admin.clientId);
 
-  const { data: subscriber, error: subscriberError } = await subscriberQuery;
+  const { data: subscriber, error: subscriberError } = await subscriberQuery.single();
   if (subscriberError || !subscriber || !subscriber.workspace_id) {
     return NextResponse.json({ error: "Subscriber not found." }, { status: 404 });
   }
@@ -110,10 +111,7 @@ export async function DELETE(
 ) {
   const admin = getAdminContextFromHeaders(req.headers);
   if (!admin) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
-  if (admin.role !== "owner" && !admin.clientId) {
-    return NextResponse.json({ error: "Workspace scope required." }, { status: 403 });
-  }
-  if (admin.role === "viewer") return NextResponse.json({ error: "Forbidden." }, { status: 403 });
+  if (admin.role !== "owner") return NextResponse.json({ error: "Forbidden." }, { status: 403 });
 
   const { id } = await params;
   if (!isUuid(id)) {
@@ -121,22 +119,10 @@ export async function DELETE(
   }
 
   const supabase = getSupabaseClient();
-  let subscriberQuery = supabase
-    .from("subscribers")
-    .select("id, email, workspace_id")
-    .eq("id", id)
-    .single();
+  let subscriberQuery = supabase.from("subscribers").select("id, workspace_id").eq("id", id);
+  if (admin.clientId) subscriberQuery = subscriberQuery.eq("workspace_id", admin.clientId);
 
-  if (admin.role !== "owner" && admin.clientId) {
-    subscriberQuery = supabase
-      .from("subscribers")
-      .select("id, email, workspace_id")
-      .eq("id", id)
-      .eq("workspace_id", admin.clientId)
-      .single();
-  }
-
-  const { data: subscriber, error: subscriberError } = await subscriberQuery;
+  const { data: subscriber, error: subscriberError } = await subscriberQuery.single();
   if (subscriberError || !subscriber || !subscriber.workspace_id) {
     return NextResponse.json({ error: "Subscriber not found." }, { status: 404 });
   }
@@ -156,7 +142,7 @@ export async function DELETE(
     .eq("workspace_id", subscriber.workspace_id);
 
   if (eventUpdateError) {
-    return NextResponse.json({ error: `Failed to sanitize subscriber events: ${eventUpdateError.message}` }, { status: 500 });
+    return NextResponse.json({ error: "Failed to sanitize subscriber events." }, { status: 500 });
   }
 
   const { data: removed, error: deleteError } = await supabase
@@ -167,7 +153,7 @@ export async function DELETE(
     .select("id");
 
   if (deleteError) {
-    return NextResponse.json({ error: `Failed to delete subscriber: ${deleteError.message}` }, { status: 500 });
+    return NextResponse.json({ error: "Failed to delete subscriber." }, { status: 500 });
   }
 
   if (!removed?.length) {
