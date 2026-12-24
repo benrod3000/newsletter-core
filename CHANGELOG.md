@@ -2,6 +2,10 @@
 
 The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
 
+## December 24, 2026
+
+- Email activity supports open and click counts by local hour and weekday with historical timezone offsets. Opens remain the default.
+
 ## December 18, 2026
 
 ### Capture Form delivery checks
