@@ -38,4 +38,6 @@ Both download routes require owner access. Legacy export and deletion require an
 
 ## Transaction proof
 
-scripts/sql/test-contact-erasure.sql creates a temporary service-only prototype inside a rolled-back CI transaction. It exercises workspace scoping, suppression refusal, audit failure rollback, event redaction and repeated deletion. It refuses existing delivery rows. This check cannot prevent concurrent enqueue because the original recipient table has no subscriber foreign key. Coordinate enqueue and dispatch before adoption. No application route calls this function.
+scripts/test-contact-erasure.py runs the SQL assertions with rollback, then commits synthetic fixtures only in the disposable CI database after type generation. The workflow destroys that database. Never run the fixture on a shared database.
+
+The prototype takes key-share locks in subscriber ID order during enqueue. Erasure takes a conflicting update lock and refuses any existing recipient. Two sessions must actually block each other. Enqueue first should preserve the contact for review. Erasure first should leave zero recipients. The proof covers this enqueue function only. Before adoption review other writers, bulk enqueue performance, historical recipient retention and opt-out preservation. No application route or migration uses this prototype.
