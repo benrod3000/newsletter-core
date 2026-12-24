@@ -4,6 +4,11 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 18, 2026
 
+### Capture Form delivery checks
+
+- Recheck the saved address and suppression before download email delivery. Skip sending on failed or missing lookups. Record the conversion before attempting delivery and preserve the saved response on ambiguous provider errors.
+- No migration. Conversion recording remains best effort. Interrupted requests have no durable delivery queue and keyed replays do not resend.
+
 ### Narrower contact privacy downloads
 
 - Use explicit fields for workspace and legacy admin contact exports; exclude subscriber action tokens, unreviewed URL/event metadata and internal note author IDs. Preserve existing workspace scoping, raw subject network fields and allowlisted network geography. Label downloads as partial subject-record exports, not complete access responses. Legacy admin download responses are no-store. Related detached records, retention and reviewed-request workflows remain unresolved. No schema migration or deletion.
