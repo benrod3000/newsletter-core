@@ -49,3 +49,9 @@ The prototype takes key-share locks in subscriber ID order during enqueue. Erasu
 ## Automatic cleanup
 
 New cleanup audit rows keep workspace and subscriber IDs, system actor, cutoff and reason without copying email. This pre-delete record documents an attempt. Use the separate deleted count for the result. Historical audit data, export logs and the retention period remain under review. No cleanup job is enabled by this change.
+
+## Mixed-case import candidate
+
+The rolled-back test adds a partial unique index on workspace and lower(btrim(email)) for nonblank addresses. It tests an explicit SQL conflict target. Both application imports still use workspace_id,email. Adding only the index could fail a whole import batch. Change both writers together before adoption and review other writers. PostgreSQL btrim removes ordinary spaces here. Check Unicode case and whitespace differences against JavaScript before rollout. Preserve plus addresses and dots.
+
+scripts/sql/contact-email-inventory.sql reports aggregate counts only. A nonzero duplicate group count blocks this index. Review conflicts without merging contacts, transferring consent or discarding opt-outs. The inventory cannot measure addresses erased from all sources. Detached events and old audit addresses alone cannot verify identity or permission. Do not reconstruct contacts from them. For future erasures keep the review gate until retention, scope and renewed opt-in handling are decided.
