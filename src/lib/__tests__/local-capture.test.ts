@@ -50,6 +50,40 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("saved submissions reach only t
   expect(result.status).toBe(200);
   expect((await result.json()).widgets).toMatchObject([{ id, submissions: 2,
     contactBreakdown: { "instagram-story": { total: 2, new: 1, existing: 1, unknown: 0 } } }]);
+
+  // Keep this after the acquisition totals above. Exercise the actual handlers
+  // against the same contact, including a fresh form attempt after withdrawal.
+  const { data: contact } = await db.from("subscribers").select("id")
+    .eq("workspace_id", ws).eq("email", "fan@example.invalid").single().throwOnError();
+  await db.from("subscribers").update({ suppressed: true, suppressed_reason: "unsubscribe",
+    suppressed_at: new Date().toISOString(), consent_email_marketing: false })
+    .eq("workspace_id", ws).eq("id", contact.id).throwOnError();
+  const { POST: add, DELETE: bulk } = await import("../../../app/api/clients/[workspaceId]/subscribers/route");
+  const { DELETE: remove } = await import("../../../app/api/clients/[workspaceId]/subscribers/[id]/route");
+  const request = (method: string, payload?: object) => new NextRequest("http://localhost/api/clients/" + ws + "/subscribers", {
+    method, headers: { Authorization: "Bearer " + token, "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const params = { params: Promise.resolve({ workspaceId: ws }) };
+  expect((await remove(request("DELETE"), { params: Promise.resolve({ workspaceId: ws, id: contact.id }) })).status).toBe(409);
+  const removed = await bulk(request("DELETE", { ids: [contact.id] }), params);
+  expect(removed.status).toBe(200);
+  expect(await removed.json()).toMatchObject({ deleted: 0, deletedIds: [] });
+  expect((await add(request("POST", { email: "FAN@example.invalid" }), params)).status).toBe(409);
+
+  await db.from("widgets").update({ subscribe_to_list: true }).eq("id", id).throwOnError();
+  const retry = await POST(new NextRequest("http://localhost/api/public/forms/" + id + "/submit", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ attempt_id: randomUUID(), email: "Fan@Example.invalid",
+      permission_version: "capture-analytics-v1", displayed_subscription: true, analytics_consent: true }),
+  }), { params: Promise.resolve({ id }) });
+  expect(retry.status).toBe(200);
+  expect(sendLeadMagnetEmail).not.toHaveBeenCalled();
+  const { data: finalRows } = await db.from("subscribers")
+    .select("id,email,suppressed,suppressed_reason,consent_email_marketing,consent_analytics_tracking")
+    .eq("workspace_id", ws).throwOnError();
+  expect(finalRows).toEqual([{ id: contact.id, email: "fan@example.invalid", suppressed: true,
+    suppressed_reason: "unsubscribe", consent_email_marketing: false, consent_analytics_tracking: false }]);
 }, 30000);
 
 test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("CSV routes respect legacy suppression and concurrent imports", async () => {
