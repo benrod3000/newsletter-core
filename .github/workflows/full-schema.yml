@@ -81,7 +81,7 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - name: Exercise Capture Forms and authenticated reporting on local Supabase
+      - name: Exercise capture, reporting and scheduled email on local Supabase
         timeout-minutes: 5
         run: |
           npm ci
@@ -91,7 +91,7 @@ jobs:
           env = dict(os.environ, RC_LOCAL_CAPTURE='1', JWT_SECRET=secrets.token_hex(32),
                      SUPABASE_URL=config['API_URL'], SUPABASE_SERVICE_ROLE_KEY=config['SERVICE_ROLE_KEY'],
                      SUPABASE_ANON_KEY=config['ANON_KEY'], SUPABASE_JWT_SECRET=config['JWT_SECRET'])
-          subprocess.run(['npm','test','--','src/lib/__tests__/local-capture.test.ts'], env=env, check=True)
+          subprocess.run(['npm','test','--','src/lib/__tests__/local-capture.test.ts','src/lib/__tests__/local-scheduled-send.test.ts'], env=env, check=True)
           PY
       - name: Generate local database types
         run: supabase gen types typescript --local > /tmp/database.types.ts
