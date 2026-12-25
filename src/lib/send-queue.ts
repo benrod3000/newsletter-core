@@ -265,11 +265,17 @@ async function sendWithRetry(
   canSend: () => Promise<boolean>
 ): Promise<{ success: boolean; error?: string; held?: boolean }> {
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    if (!(await canSend())) return { success: false, error: "Consent unavailable or revoked" };
+    // Once an attempt has an uncertain outcome, a later refusal cannot
+    // establish that the earlier request was never accepted.
+    if (!(await canSend())) {
+      if (attempt > 0) return { success: false, held: true, error: "Provider outcome requires reconciliation" };
+      return { success: false, error: "Consent unavailable or revoked" };
+    }
     const result = await dispatchEmail(sendParams, config);
     if (result.success) return { success: true };
 
     if (result.error && !result.error.retryable) {
+      if (attempt > 0) return { success: false, held: true, error: "Provider outcome requires reconciliation" };
       return { success: false, error: result.error.message };
     }
     if (config.provider !== "resend" || attempt === MAX_RETRIES) {
@@ -576,16 +582,31 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
     const { error: completeError } = await supabase.rpc("complete_campaign_recipients", {
       p_job_id: jobId,
       p_sent: sentIds,
-      p_failed: failedIds,
-      p_error: lastError ?? undefined,
+      p_failed: [],
     });
 
     if (completeError) {
-      // The rows stay claimed and become eligible again once claimed_at goes
-      // stale, so nothing is lost - but it will be retried, so say so.
+      // Reserved rows remain blocked from automatic reclaim even after the
+      // claim expires. Reconcile before treating them as sent or failed.
       logError(completeError, { scope: "send-queue.complete", jobId, batch: batch.length });
       interrupted = true;
       break;
+    }
+
+    // The legacy completion RPC returns failures to pending for up to three
+    // claims. A reserved dispatch cannot be claimed again. Close only known
+    // failures here and leave uncertain outcomes untouched for review.
+    if (failedIds.length) {
+      const { error: failureError } = await supabase.from("campaign_job_recipients")
+        .update({ status: "failed", claimed_at: null, updated_at: new Date().toISOString(),
+          error: failedIds.length === 1 ? (lastError ?? "Dispatch failed") : "Dispatch failed" })
+        .eq("workspace_id", workspaceId).eq("job_id", jobId).eq("status", "pending")
+        .not("dispatch_started_at", "is", null).in("subscriber_id", failedIds);
+      if (failureError) {
+        logError(failureError, { scope: "send-queue.record-failures", jobId });
+        interrupted = true;
+        break;
+      }
     }
 
     // Persist cumulative progress only from durable recipient records below.
