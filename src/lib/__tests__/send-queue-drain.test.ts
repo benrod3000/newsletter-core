@@ -188,3 +188,47 @@ describe("delivery fencing", () => {
     });
   }
 });
+
+describe("provider uncertainty after a queued email is claimed", () => {
+  for (const scenario of ["withdrawn", "rejected retry", "accepted retry", "no provider idempotency"] as const) {
+    it(scenario, async () => {
+      const { drainCampaignJob } = await import("../send-queue");
+      const { dispatchEmail } = await import("../email/dispatcher");
+      const send = vi.mocked(dispatchEmail);
+      const provider = scenario === "no provider idempotency" ? "sendgrid" : "resend";
+      const accepted = scenario === "accepted retry";
+      let first = true;
+      rpc.mockImplementation(async (name: string) => {
+        if (name === "claim_campaign_recipients" && first) {
+          first = false;
+          return { data: [recipient("a")], error: null };
+        }
+        if (name === "campaign_job_progress") return {
+          data: [{ pending: accepted ? 0 : 1, sent: accepted ? 1 : 0, failed: 0 }], error: null,
+        };
+        return { data: [], error: null };
+      });
+      send.mockImplementationOnce(async () => {
+        if (scenario === "withdrawn") consent = false;
+        return { success: false, provider, fallbackUsed: false,
+          error: { code: "TIMEOUT", message: "No response", retryable: true } };
+      });
+      if (scenario === "rejected retry") send.mockResolvedValueOnce({
+        success: false, provider, fallbackUsed: false,
+        error: { code: "REJECTED", message: "Rejected", retryable: false },
+      });
+      if (accepted) send.mockResolvedValueOnce({ success: true, provider, fallbackUsed: false });
+
+      const result = await drainCampaignJob(baseParams({
+        dispatchConfig: { provider, credentials: {}, sandbox: false },
+      }));
+      expect(send).toHaveBeenCalledTimes(accepted || scenario === "rejected retry" ? 2 : 1);
+      for (const [params] of send.mock.calls) {
+        expect(params.idempotencyKey).toBe("campaign/job_1/a");
+      }
+      expect(rpc).toHaveBeenCalledWith("complete_campaign_recipients",
+        expect.objectContaining({ p_sent: accepted ? ["a"] : [], p_failed: [] }));
+      expect(result.remaining).toBe(accepted ? 0 : 1);
+    });
+  }
+});

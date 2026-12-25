@@ -265,11 +265,17 @@ async function sendWithRetry(
   canSend: () => Promise<boolean>
 ): Promise<{ success: boolean; error?: string; held?: boolean }> {
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    if (!(await canSend())) return { success: false, error: "Consent unavailable or revoked" };
+    // Once an attempt has an uncertain outcome, a later refusal cannot
+    // establish that the earlier request was never accepted.
+    if (!(await canSend())) {
+      if (attempt > 0) return { success: false, held: true, error: "Provider outcome requires reconciliation" };
+      return { success: false, error: "Consent unavailable or revoked" };
+    }
     const result = await dispatchEmail(sendParams, config);
     if (result.success) return { success: true };
 
     if (result.error && !result.error.retryable) {
+      if (attempt > 0) return { success: false, held: true, error: "Provider outcome requires reconciliation" };
       return { success: false, error: result.error.message };
     }
     if (config.provider !== "resend" || attempt === MAX_RETRIES) {
@@ -581,8 +587,8 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
     });
 
     if (completeError) {
-      // The rows stay claimed and become eligible again once claimed_at goes
-      // stale, so nothing is lost - but it will be retried, so say so.
+      // Reserved rows remain blocked from automatic reclaim even after the
+      // claim expires. Reconcile before treating them as sent or failed.
       logError(completeError, { scope: "send-queue.complete", jobId, batch: batch.length });
       interrupted = true;
       break;

@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 25, 2026
 
+- Preserve pending reconciliation after an uncertain email dispatch if a later permission check stops the retry or the retry is rejected. A first-attempt rejection remains a failure. No schema changes.
+
 - Both CSV routes check legacy mixed-case and padded addresses within the workspace before writing. Skip matches without changing consent and stop the request if lookup fails. Exact uniqueness still handles concurrent normalized CSV writes. No historical deduplication or protection against concurrent non-normalized writes by other systems.
 
 ## December 24, 2026
