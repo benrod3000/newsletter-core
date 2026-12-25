@@ -1,3 +1,59 @@
+-- Characterize deployed conflict and deletion predicates BEFORE the candidate
+-- index exists. Report gaps without requiring them to persist in future builds.
+SAVEPOINT reimport_baseline;
+SET LOCAL ROLE service_role;
+DO $$
+DECLARE
+  w uuid := 'f0000000-0000-4000-8000-000000000002';
+  s uuid := 'f0000000-0000-4000-8000-000000000003';
+  eligible integer;
+BEGIN
+  UPDATE public.subscribers SET email='CI-WebHook@Example.invalid',
+    suppressed=true, suppressed_reason='unsubscribe', consent_email_marketing=false WHERE id=s;
+  DELETE FROM public.subscribers WHERE id=s AND workspace_id=w AND suppressed=false;
+  IF FOUND THEN RAISE EXCEPTION 'ordinary delete lost suppression'; END IF;
+  INSERT INTO public.subscribers(workspace_id,email,confirmed,consent_email_marketing,suppressed,consented_at,created_at)
+    VALUES(w,'ci-webhook@example.invalid',true,true,false,now(),now())
+    ON CONFLICT(workspace_id,email) DO NOTHING;
+  SELECT count(*) INTO eligible FROM public.campaign_audience(w,'confirmed',NULL,NULL,NULL,NULL,NULL,NULL,NULL,'email');
+  RAISE NOTICE 'Baseline mixed-case eligible recipients: %',eligible;
+  IF NOT EXISTS (SELECT FROM public.subscribers WHERE id=s AND suppressed AND consent_email_marketing=false)
+  THEN RAISE EXCEPTION 'legacy suppression overwritten'; END IF;
+END $$;
+ROLLBACK TO reimport_baseline;
+
+-- Use an independent synthetic contact without events or foreign keys.
+SET LOCAL ROLE service_role;
+DO $$
+DECLARE
+  w uuid := 'f0000000-0000-4000-8000-000000000002';
+  sample uuid := gen_random_uuid();
+  was_removed boolean;
+  eligible integer;
+BEGIN
+  INSERT INTO public.subscribers(id,workspace_id,email,confirmed,consent_email_marketing,suppressed,created_at)
+    VALUES(sample,w,'ci-no-consent@example.invalid',true,false,false,now());
+  DELETE FROM public.subscribers WHERE id=sample AND workspace_id=w AND suppressed=false;
+  was_removed := FOUND;
+  INSERT INTO public.subscribers(workspace_id,email,confirmed,consent_email_marketing,suppressed,consented_at,created_at)
+    VALUES(w,'ci-no-consent@example.invalid',true,true,false,now(),now())
+    ON CONFLICT(workspace_id,email) DO NOTHING;
+  SELECT count(*) INTO eligible FROM public.campaign_audience(w,'confirmed',NULL,NULL,NULL,NULL,NULL,NULL,NULL,'email') a
+    JOIN public.subscribers x ON x.id=a.subscriber_id WHERE x.email='ci-no-consent@example.invalid';
+  RAISE NOTICE 'Baseline missing consent removed: %, eligible after attested reimport: %',was_removed,eligible;
+  INSERT INTO public.subscribers(id,workspace_id,email,confirmed,consent_email_marketing,suppressed,created_at)
+    VALUES(gen_random_uuid(),w,'ci-guard@example.invalid',true,false,false,now());
+  DELETE FROM public.subscribers WHERE workspace_id=w AND email='ci-guard@example.invalid'
+    AND suppressed=false AND consent_email_marketing=true;
+  IF FOUND THEN RAISE EXCEPTION 'candidate delete lost missing consent'; END IF;
+  INSERT INTO public.subscribers(workspace_id,email,confirmed,consent_email_marketing,suppressed,consented_at,created_at)
+    VALUES(w,'ci-guard@example.invalid',true,true,false,now(),now())
+    ON CONFLICT(workspace_id,email) DO NOTHING;
+  IF FOUND THEN RAISE EXCEPTION 'candidate allowed attested reimport'; END IF;
+END $$;
+ROLLBACK TO reimport_baseline;
+RELEASE SAVEPOINT reimport_baseline;
+
 -- Only inside the rolled-back disposable test. No changes to deployed imports.
 CREATE UNIQUE INDEX test_workspace_email_key ON public.subscribers
   (workspace_id, lower(btrim(email))) WHERE nullif(btrim(email),'') IS NOT NULL;
