@@ -59,9 +59,13 @@ Production merge SHAs `f933a3050e52835d6aee3dfe6bf6a8bfb3f798dd` (backend) and `
 
 The owner approved backend #48 and frontend #61 subject to CI. Backend `d07f77e55eb5e5c487a03ca5b880dc3aaaeb54e5` and frontend `5afddd7986ff7c11707bb38fce16d47e8544488a` reached Vercel READY with production aliases. CI passed 666 backend tests in 87 suites and 307 frontend tests in 54 suites, builds, lint, type checks, both changelog checks and backend schema and delivery database checks. Browser verification showed the retired signup notice and both new public changelog entries. Initial deployment-specific error and fatal log queries returned no groups. This is a short observation window. No live email, contact mutation, migration or historical cleanup was performed during verification.
 
-### Pending verification and rollout
+### Verified production release (backend #50, frontend #62)
 
 - Capture Forms expose the subscription setting and accept a versioned optional email tracking choice only for new email subscriptions. Unchecked, absent and legacy choices cannot enable analytics. Existing contacts retain their email and analytics choices, including insert races. Requested download tracking requires both the current form choice and saved permission. A changed subscription setting rejects a stale versioned form. Public forms remain single opt-in and do not verify mailbox ownership. Token holders can turn tracking off separately or unsubscribe from both. The unsubscribe page now reports an unmatched token without claiming success. No new schema, historical IP changes or provider test.
+
+Owner-approved #50 and #62 reached Vercel READY on the production domains at backend `ef4697f61e97745183e69d75c711d33cabcfbd7b` and frontend `9239591e8cc014bca95fb0110ef7c2b2066538df`. CI passed 678 backend and 311 frontend tests, type checks, lint, builds, changelog checks, full schema and delivery database validation. Browser checks confirmed both preference actions with a dummy token and the published privacy notice and changelog. Initial deployment-specific error and fatal queries returned no groups. No live signup, email, subscriber updates, schema changes or retention cleanup during verification. The backend build skipped Sentry source map upload because its token was unavailable.
+
+### Pending verification and rollout
 
 
 
