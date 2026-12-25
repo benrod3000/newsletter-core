@@ -6,6 +6,8 @@ import type { NextRequest } from "next/server";
  * overwrite its suppression, unsubscribe, or consent state.
  * Supabase's ignoreDuplicates option produces ON CONFLICT DO NOTHING.
  */
+const lookup = vi.fn();
+vi.mock("@/lib/import-existing-emails", () => ({ legacyImportMatches: lookup }));
 const upsert = vi.fn();
 const select = vi.fn();
 const logAudit = vi.fn();
@@ -45,6 +47,7 @@ function request(csv: string, extra: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  lookup.mockResolvedValue(new Set());
   upsert.mockReturnValue({ select });
   select.mockResolvedValue({ data: [{ id: "new-1" }], error: null });
 });
@@ -134,4 +137,19 @@ describe("workspace subscriber CSV import", () => {
     expect(await res.json()).toMatchObject({ processed: 500 });
     expect(upsert).toHaveBeenCalledTimes(2);
   });
+});
+
+it("skips a legacy match and reports it without writing", async () => {
+  lookup.mockResolvedValueOnce(new Set(["fan@example.com"]));
+  const res = await invoke(request("email\nFan@example.com"));
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({ processed: 0, existing: 1 });
+  expect(upsert).not.toHaveBeenCalled();
+});
+
+it("stops before writing when existing contacts cannot be checked", async () => {
+  lookup.mockResolvedValueOnce(null);
+  const res = await invoke(request("email\nfan@example.com"));
+  expect(res.status).toBe(503);
+  expect(upsert).not.toHaveBeenCalled();
 });

@@ -1,3 +1,4 @@
+import { legacyImportMatches } from "@/lib/import-existing-emails";
 import { parseCsv } from "@/lib/parse-csv";
 import { NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
@@ -236,11 +237,16 @@ export const POST = withWorkspace<{ workspaceId: string }>(
   // Batched rather than one round trip per row. The previous version awaited a
   // separate Supabase call for every line, so a full file meant one sequential
   // request per contact - slow enough to risk the function timeout by itself.
+  const legacy = await legacyImportMatches(workspaceId, new Set(toUpsert.map(row => String(row.email))));
+  if (!legacy) {
+    return NextResponse.json({ error: "Could not check existing contacts. Retry this import." }, { status: 503 });
+  }
+  const pending = toUpsert.filter(row => !legacy.has(String(row.email)));
   let processed = 0;
-  let attempted = 0;
+  let attempted = toUpsert.length - pending.length;
 
-  for (let i = 0; i < toUpsert.length; i += BATCH) {
-    const batch = toUpsert.slice(i, i + BATCH);
+  for (let i = 0; i < pending.length; i += BATCH) {
+    const batch = pending.slice(i, i + BATCH);
     const { data, error } = await supabase
       .from("subscribers")
       // Rows are built field by field from the CSV header allowlist, which is
