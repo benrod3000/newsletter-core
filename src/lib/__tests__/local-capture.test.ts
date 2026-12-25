@@ -130,6 +130,24 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("CSV routes respect legacy supp
     const { data } = await db.from("subscribers").select("email,suppressed,consent_email_marketing")
       .eq("workspace_id", ws).throwOnError();
     expect(data).toHaveLength(3);
+    const { GET: download } = await import("../../../app/api/clients/[workspaceId]/subscribers/export/route");
+    const { parseCsv } = await import("../parse-csv");
+    const exportCsv = (workspaceId: string, jwt: string) => download(
+      new NextRequest("http://localhost/export?search=Tour", {headers:{Authorization:"Bearer "+jwt}}),
+      {params:Promise.resolve({workspaceId})});
+    const response = await exportCsv(ws,token);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    const [header,...exported] = parseCsv(await response.text());
+    expect(exported).toHaveLength(1);
+    expect(exported[0][header.indexOf("email")]).toBe("tour@example.invalid");
+    expect(header).not.toContain("unsubscribe_token");
+    expect([401,403]).toContain((await exportCsv(other,token)).status);
+    const viewer = randomUUID();
+    const viewerEmail = "viewer@example.invalid";
+    await db.from("workspace_users").insert({id:viewer,workspace_id:ws,email:viewerEmail,
+      password_hash:"disabled",role:"viewer",is_active:true}).throwOnError();
+    expect((await exportCsv(ws,createClientJWT(ws,viewer,viewerEmail,"viewer"))).status).toBe(403);
     expect(data).toContainEqual({ email: "Fan@Example.invalid", suppressed: true, consent_email_marketing: false });
   } finally {
     vi.unstubAllEnvs();

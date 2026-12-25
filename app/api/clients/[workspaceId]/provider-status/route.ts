@@ -6,6 +6,7 @@ import { logError } from "@/lib/logger";
 const CORS = { "Access-Control-Allow-Origin": "*" };
 
 interface ProviderStatus {
+  sandbox_mode: boolean;
   provider: string;
   configured: boolean;
   key_valid: boolean | null;
@@ -48,7 +49,7 @@ export const GET = withWorkspace(async ({ ctx }) => {
     // One string literal on purpose: supabase-js infers the row type from this
     // argument, and a concatenated string degrades it to GenericStringError,
     // which turns every field access below into a type error.
-    .select("email_provider, ses_access_key, ses_secret_key, ses_region, ses_from_email, sender_email, sendgrid_api_key, resend_api_key")
+    .select("sandbox_mode, email_provider, ses_access_key, ses_secret_key, ses_region, ses_from_email, sender_email, sendgrid_api_key, resend_api_key")
     .eq("id", ctx.workspaceId)
     .maybeSingle();
 
@@ -66,6 +67,7 @@ export const GET = withWorkspace(async ({ ctx }) => {
   const provider = client.email_provider || "sendgrid";
   const status: ProviderStatus = {
     provider,
+    sandbox_mode: client.sandbox_mode === true,
     configured: false,
     key_valid: null,
     sender_verified: null,
@@ -73,6 +75,11 @@ export const GET = withWorkspace(async ({ ctx }) => {
     details: "",
     platform_key: false,
   };
+
+  if (status.sandbox_mode) {
+    status.details = "Sandbox is on. Broadcasts are simulated and no provider check was run.";
+    return NextResponse.json(status, { headers: CORS });
+  }
 
   if (provider === "ses") {
     const missing: string[] = [];
@@ -85,9 +92,7 @@ export const GET = withWorkspace(async ({ ctx }) => {
     status.details = status.configured
       ? "All SES fields are filled. Use 'Test Provider' to verify."
       : `Missing: ${missing.join(", ")}.`;
-    // SES credentials cannot be validated without attempting a send.
-    status.key_valid = status.configured;
-    status.sender_verified = status.configured;
+    // Saved fields alone cannot verify credentials or sender identity.
     return NextResponse.json(status, { headers: CORS });
   }
 
@@ -104,8 +109,7 @@ export const GET = withWorkspace(async ({ ctx }) => {
   if (!key) {
     status.missing_fields = [`${providerLabel} API Key`];
     status.configured = false;
-    status.key_valid = false;
-    status.sender_verified = false;
+    // No key was available to test.
     status.details =
       `No ${providerLabel} API key is set for this workspace, and no platform ` +
       `fallback key is configured. Paste a ${providerLabel} key in Settings to start sending.`;
@@ -120,7 +124,7 @@ export const GET = withWorkspace(async ({ ctx }) => {
   //
   // That fallback used to be a literal noreply@veloce.app - a domain this project
   // does not own - so the send could not have succeeded from any account.
-  status.sender_verified = Boolean(client.sender_email);
+  status.sender_verified = client.sender_email ? null : false;
   if (!client.sender_email) status.missing_fields.push("Sender Email");
 
   status.configured = Boolean(client.sender_email);
@@ -153,11 +157,11 @@ export const GET = withWorkspace(async ({ ctx }) => {
         ? `Sending uses ${whose}, not a key belonging to this workspace. Add your own key to send on your own sender reputation.`
         : `Verified against ${whose}.`;
     } else {
-      status.key_valid = false;
+      status.key_valid = res.status === 401 ? false : null;
       status.details =
-        res.status === 401 || res.status === 403
+        res.status === 401
           ? `${providerLabel} rejected this key (${res.status}). Check it was copied whole and has not been revoked.`
-          : `${providerLabel} key check failed: ${res.status}.`;
+          : `${providerLabel} key verification unavailable (${res.status}).`;
     }
   } catch (err) {
     logError(err, { route: "clients.provider-status", workspaceId: ctx.workspaceId, provider });
@@ -186,6 +190,7 @@ export const GET = withWorkspace(async ({ ctx }) => {
     const domain = client.sender_email.split("@")[1]?.toLowerCase();
     const verified = await resendDomainStatus(key, domain);
 
+    if (verified === "verified") status.sender_verified = true;
     if (verified === "unverified") {
       status.configured = false;
       status.sender_verified = false;
