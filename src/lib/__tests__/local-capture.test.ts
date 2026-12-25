@@ -164,6 +164,16 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("CSV import and filtered export
     expect(await exported("status=suppressed&search=tour")).toEqual([]);
     expect(await exported("search=tour")).toHaveLength(1);
     expect((await download("status=confirmed&status=suppressed")).status).toBe(400);
+    expect(confirmed[0]).not.toHaveProperty("unsubscribe_token");
+    const viewer = randomUUID();
+    const viewerEmail = "viewer@example.invalid";
+    await db.from("workspace_users").insert({id:viewer,workspace_id:ws,email:viewerEmail,
+      password_hash:"disabled",role:"viewer",is_active:true}).throwOnError();
+    const viewToken = createClientJWT(ws,viewer,viewerEmail,"viewer");
+    const forbidden = await exportCsv(new NextRequest("http://localhost/export?search=fan",
+      {headers:{Authorization:"Bearer "+viewToken}}), {params:Promise.resolve({workspaceId:ws})});
+    expect(forbidden.status).toBe(403);
+    expect(await forbidden.text()).not.toContain("Fan@Example.invalid");
     const denied = await download("", other);
     expect([401, 403, 404]).toContain(denied.status);
     expect(await denied.text()).not.toContain("Tour@Example.invalid");

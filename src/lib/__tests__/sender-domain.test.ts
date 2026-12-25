@@ -37,6 +37,7 @@ const request = () =>
 /** Workspace row as provider-status selects it. */
 function workspace(overrides: Record<string, unknown> = {}) {
   return {
+    sandbox_mode: false,
     email_provider: "resend",
     sender_email: "ben@brod3000.com",
     resend_api_key: "re_live_test",
@@ -115,6 +116,7 @@ describe("provider-status checks the sender domain, not just the key", () => {
     const body = await get();
 
     expect(body.configured).toBe(true);
+    expect(body.sender_verified).toBe(true);
     expect(body.missing_fields).not.toContain("Verified sending domain");
   });
 
@@ -128,6 +130,7 @@ describe("provider-status checks the sender domain, not just the key", () => {
     domainsStatus = 401;
 
     const body = await get();
+    expect(body.sender_verified).toBeNull();
 
     expect(body.missing_fields).not.toContain("Verified sending domain");
   });
@@ -135,4 +138,31 @@ describe("provider-status checks the sender domain, not just the key", () => {
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+});
+
+it("reports sandbox without contacting a provider", async () => {
+  chain.maybeSingle.mockResolvedValue({ data: workspace({sandbox_mode:true}), error:null });
+  const probe = vi.fn();
+  globalThis.fetch = probe;
+  expect(await get()).toMatchObject({sandbox_mode:true, key_valid:null, sender_verified:null});
+  expect(probe).not.toHaveBeenCalled();
+});
+
+it("does not infer SES verification from saved settings", async () => {
+  chain.maybeSingle.mockResolvedValue({ data: workspace({ email_provider:"ses",
+    ses_access_key:"fixture",ses_secret_key:"fixture",ses_from_email:"test@example.invalid" }),error:null });
+  expect(await get()).toMatchObject({configured:true,key_valid:null,sender_verified:null});
+});
+
+it("distinguishes an absent workspace and platform key from rejection", async () => {
+  vi.stubEnv("RESEND_API_KEY", "");
+  try {
+    chain.maybeSingle.mockResolvedValue({ data: workspace({resend_api_key:null}),error:null });
+    expect(await get()).toMatchObject({configured:false,key_valid:null,missing_fields:["Resend API Key"]});
+  } finally { vi.unstubAllEnvs(); }
+});
+
+it.each([403,429,503])("does not diagnose a rejected key from a %i status", async status => {
+  globalThis.fetch = async () => new Response("", {status});
+  expect(await get()).toMatchObject({key_valid:null,sender_verified:null});
 });
