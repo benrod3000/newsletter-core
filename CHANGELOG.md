@@ -2,12 +2,34 @@
 
 The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
 
+## December 24, 2026
+
+- Skip Capture Form download emails unless the workspace explicitly has sandbox mode off. Retain the immediate file fallback.
+
+- Require explicit device_location_consent for browser coordinates. Older forms fall back to configured IP estimates. The submission retry key remains unchanged.
+- Show the three largest current city groups per acquisition link with at least five distinct new contacts each.
+- Separate new contacts, existing matches and unclassified historical submissions by link. Record optional, allowlisted form link labels and report submission totals by link. Apply the link_source migration before deploying the submit endpoint.
+
+- Email activity supports open and click counts by local hour and weekday with historical timezone offsets. Opens remain the default.
+
+### Contact privacy
+
+- Add a read-only email collision inventory and disposable mixed-case reimport test. CSV behavior remains unchanged.
+
+- Omit raw email addresses from new automatic cleanup audit entries. Existing records are unchanged.
+- Block legacy admin deletion for suppressed contacts or missing email consent. Exercise reimport and campaign eligibility in disposable database checks.
+- Honor workspace restrictions on owner exports and deletion. Restrict deletion to owners and omit database error details from failure responses. Atomic erasure remains pending.
+
 ## December 18, 2026
 
 ### Capture Form delivery checks
 
 - Recheck the saved address and suppression before download email delivery. Skip sending on failed or missing lookups. Record the conversion before attempting delivery and preserve the saved response on ambiguous provider errors.
 - No migration. Conversion recording remains best effort. Interrupted requests have no durable delivery queue and keyed replays do not resend.
+
+### Narrower contact privacy downloads
+
+- Use explicit fields for workspace and legacy admin contact exports; exclude subscriber action tokens, unreviewed URL/event metadata and internal note author IDs. Preserve existing workspace scoping, raw subject network fields and allowlisted network geography. Label downloads as partial subject-record exports, not complete access responses. Legacy admin downloads require owner access, return generic errors on event-read failures, and are no-store. Legacy event reads use bounded keyset pagination and reject oversized responses rather than silently truncating. Related detached records, retention and reviewed-request workflows remain unresolved. No schema migration or deletion.
 
 ### Current tracking permission coverage
 

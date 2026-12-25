@@ -1,3 +1,4 @@
+import { formLinkSource } from "@/lib/form-link-source";
 import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
@@ -51,6 +52,7 @@ export async function OPTIONS() {
  *   sms_consent?: boolean,
  *   postal_code?: string,
  *   message?: string,
+ *   device_location_consent?: boolean,
  *   browser_latitude?: number,
  *   browser_longitude?: number,
  *   turnstile_token?: string,
@@ -85,6 +87,7 @@ export async function POST(
   }
 
   let body: {
+    link_source?: unknown;
     attempt_id?: string;
     email?: string;
     first_name?: string;
@@ -97,6 +100,7 @@ export async function POST(
     displayed_subscription?: boolean;
     postal_code?: string;
     message?: string;
+    device_location_consent?: boolean;
     browser_latitude?: number;
     browser_longitude?: number;
     turnstile_token?: string;
@@ -259,7 +263,7 @@ export async function POST(
     if (prior.data) return replay();
   }
 
-  const { subscriberId, suppressed, unsubscribeToken, error: subscriberError } = await resolveSubscriber({
+  const { subscriberId, createdContact, suppressed, unsubscribeToken, error: subscriberError } = await resolveSubscriber({
     supabase,
     workspaceId,
     email,
@@ -350,6 +354,8 @@ export async function POST(
       widget_id: widget.id,
       workspace_id: workspaceId,
       event_type: "submission",
+      link_source: formLinkSource(body.link_source),
+      created_contact: createdContact ?? null,
       subscriber_id: subscriberId,
       occurred_at: new Date().toISOString(),
     });
@@ -378,12 +384,10 @@ export async function POST(
     // shows it on screen, and a feedback widget has nothing to deliver.
     if (downloadUrl && widget.type === "lead_magnet") {
       try {
-        // The workspace's logo and colours, so the first email a subscriber ever
-        // gets looks like the site they signed up on. A failed read is not worth
-        // blocking delivery over - resolveBranding falls back to the defaults.
-        const { data: brandRow } = await supabase
+        // Transactional delivery bypasses campaign dispatch. Check sandbox here too.
+        const { data: brandRow, error: workspaceError } = await supabase
           .from("clients")
-          .select(BRANDING_COLUMNS)
+          .select(`${BRANDING_COLUMNS}, sandbox_mode`)
           .eq("id", workspaceId)
           .maybeSingle();
 
@@ -398,7 +402,10 @@ export async function POST(
 
         // A suppressed, deleted or reassigned address no longer matches.
         // A failed lookup also cannot establish that it is safe to send.
-        if (permissionError || !savedPermission) {
+        if (workspaceError || !brandRow || brandRow.sandbox_mode !== false) {
+          if (workspaceError) logError(workspaceError, { route: "public.forms.submit.sandbox", widgetId: id });
+          leadMagnetReason = "Email delivery unavailable.";
+        } else if (permissionError || !savedPermission) {
           if (permissionError) {
             logError(permissionError, { route: "public.forms.submit.recheck", widgetId: id });
           }
@@ -500,6 +507,7 @@ async function resolveSubscriber({
   permission: ReturnType<typeof newCapturePermission>;
 }): Promise<{
   subscriberId: string | null;
+  createdContact?: boolean;
   suppressed: boolean;
   unsubscribeToken: string | null;
   error: unknown;
@@ -548,6 +556,7 @@ async function resolveSubscriber({
     if (!createError && newSub) {
       return {
         subscriberId: newSub.id,
+        createdContact: true,
         suppressed: false,
         unsubscribeToken: newSub.unsubscribe_token,
         error: null,
@@ -629,6 +638,7 @@ async function resolveSubscriber({
 
   return {
     subscriberId: current.id,
+    createdContact: false,
     suppressed: current.suppressed === true,
     unsubscribeToken: current.unsubscribe_token,
     error: null,
