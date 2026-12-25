@@ -3,7 +3,7 @@ import { wordpressIdentity, wordpressNextStep } from "../wordpress-identity";
 
 const client = {clientId:"123",secret:"private-example",redirectUri:"https://example.invalid/callback"};
 const adapter = wordpressIdentity(client);
-const profile = {verified:true,ID:42,email:"test@example.invalid",primary_blog:10};
+const profile = {verified:true,email_verified:true,ID:42,email:"test@example.invalid",primary_blog:10};
 afterEach(()=>{ vi.unstubAllGlobals(); });
 function setup(user: unknown) {
   const request = vi.fn().mockResolvedValueOnce(Response.json({access_token:"test-token"}))
@@ -36,7 +36,7 @@ it("rejects denial, duplicate codes and unrelated state before exchange",async()
     expect(request).not.toHaveBeenCalled();
   }
 });
-it.each([{verified:false},{verified:"true"},{ID:0},{email:"invalid"}])("rejects invalid profiles %j",async patch=>{
+it.each([{email_verified:false},{email_verified:undefined},{email_verified:"true"},{phone_account:true},{verified:false},{verified:"true"},{ID:0},{email:"invalid"}])("rejects invalid profiles %j",async patch=>{
   const {finish,query}=setup({...profile,...patch});
   await expect(finish(query)).rejects.toThrow("could not be verified");
 });

@@ -1,3 +1,6 @@
+import {confirmWordPressRegistration} from "../wordpress-registration";
+vi.mock("../turnstile",()=>({verifyTurnstileToken:async (token:string)=>token==="test-pass"}));
+vi.mock("../client-ip",()=>({getClientIp:()=>"fixture"}));
 import {afterEach,beforeEach,expect,it,vi} from "vitest";
 import {wordpressFlow} from "../wordpress-flow";
 import {createClientJWT} from "../jwt";
@@ -39,7 +42,7 @@ it("binds explicit linking to browser, full session and unchanged credentials",a
   const params=new URL(url).searchParams;
   params.set("code","test");
   const request=vi.fn().mockResolvedValueOnce(Response.json({access_token:"fixture"}))
-    .mockResolvedValueOnce(Response.json({verified:true,ID:42,email}));
+    .mockResolvedValueOnce(Response.json({verified:true,email_verified:true,ID:42,email}));
   vi.stubGlobal("fetch",request);
   await expect(flow.finish(params,browser)).rejects.toThrow();
   await expect(flow.finishLink(params,browser,credentials(600).authorization)).rejects.toThrow();
@@ -120,7 +123,7 @@ it("binds signup confirmation to the verified profile and originating browser",a
   const params=new URL(url).searchParams;
   params.set("code","test");
   vi.stubGlobal("fetch",vi.fn().mockResolvedValueOnce(Response.json({access_token:"fixture"}))
-    .mockResolvedValueOnce(Response.json({verified:true,ID:123,email})));
+    .mockResolvedValueOnce(Response.json({verified:true,email_verified:true,ID:123,email})));
   const pending=await flow.finish(params,browser);
   if(pending.step!=="confirm-signup" || !("ticket" in pending)) throw new Error("missing confirmation");
   const proof={...pending,name:"LA sessions",confirmed:true};
@@ -128,6 +131,13 @@ it("binds signup confirmation to the verified profile and originating browser",a
   expect(await flow.confirmSignup("a".repeat(64),proof)).toBe(false);
   expect(await flow.confirmSignup(browser,{...proof,email:"other@example.invalid"})).toBe(false);
   expect(await flow.confirmSignup(browser,{...proof,subject:"999"})).toBe(false);
-  expect(await flow.confirmSignup(browser,proof)).toBe(true);
-  expect(await flow.confirmSignup(browser,proof)).toBe(false);
+  const origin="https://app.invalid";
+  const submit=(token:string, binding=browser)=>confirmWordPressRegistration(new Request(origin+"/test",{
+    method:"POST",headers:{origin,cookie:"__Host-veloce-wp="+binding,"content-type":"application/json"},
+    body:JSON.stringify({...proof,turnstile_token:token})
+  }),origin,flow);
+  expect(await submit("rejected")).toBe(false);
+  expect(await submit("test-pass","c".repeat(64))).toBe(false);
+  expect(await submit("test-pass")).toBe(true);
+  expect(await submit("test-pass")).toBe(false);
 });

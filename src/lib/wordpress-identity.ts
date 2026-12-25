@@ -45,7 +45,8 @@ export function wordpressIdentity(client: Client) {
       });
       if (!response.ok) throw failure;
       const user = await response.json();
-      if (user?.verified !== true || !Number.isSafeInteger(user.ID) || user.ID < 1 ||
+      // WordPress.com Connect verification and mailbox verification are distinct.
+      if (user?.verified !== true || user.email_verified !== true || user.phone_account === true || !Number.isSafeInteger(user.ID) || user.ID < 1 ||
           typeof user.email !== "string" || user.email.length > 254 ||
           !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(user.email)) throw failure;
       return {provider:"wordpress.com", subject:String(user.ID), email:user.email};
