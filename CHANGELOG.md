@@ -2,6 +2,10 @@
 
 The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
 
+## December 25, 2026
+
+- Both CSV routes check legacy mixed-case and padded addresses within the workspace before writing. Skip matches without changing consent and stop the request if lookup fails. Exact uniqueness still handles concurrent normalized CSV writes. No historical deduplication or protection against concurrent non-normalized writes by other systems.
+
 ## December 24, 2026
 
 - Workspace CSV imports reject file-wide marketing consent with HTTP 422 before writes if any header is outside the supported contact fields. Unchecked imports still insert new contacts without consent and skip existing addresses. This does not synchronize suppression lists.

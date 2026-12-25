@@ -1,3 +1,4 @@
+import { legacyImportMatches } from "@/lib/import-existing-emails";
 import { parseCsv } from "@/lib/parse-csv";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
@@ -139,10 +140,15 @@ export async function POST(req: NextRequest) {
 
   // Insert in batches of 100. Existing workspace/email pairs are not updated:
   // import must never undo unsubscribe, suppression, or consent history.
+  const legacy = await legacyImportMatches(clientId, new Set(rows.map(row => String(row.email))));
+  if (!legacy) {
+    return NextResponse.json({ error: "Could not check existing contacts. Retry this import." }, { status: 503 });
+  }
+  const pending = rows.filter(row => !legacy.has(String(row.email)));
   let processed = 0;
   const BATCH = 100;
-  for (let i = 0; i < rows.length; i += BATCH) {
-    const batch = rows.slice(i, i + BATCH);
+  for (let i = 0; i < pending.length; i += BATCH) {
+    const batch = pending.slice(i, i + BATCH);
     const { data, error } = await supabase
       .from("subscribers")
       // onConflict is "workspace_id,email" because that is the unique key

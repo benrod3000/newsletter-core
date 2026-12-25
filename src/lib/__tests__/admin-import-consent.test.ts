@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { NextRequest } from "next/server";
 
+const lookup = vi.fn();
+vi.mock("@/lib/import-existing-emails", () => ({ legacyImportMatches: lookup }));
 const upsert = vi.fn();
 const select = vi.fn();
 const adminContext = vi.fn();
@@ -28,6 +30,7 @@ function request(csv: string) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  lookup.mockResolvedValue(new Set());
   adminContext.mockReturnValue({ role: "owner", clientId: "11111111-1111-4111-8111-111111111111" });
   upsert.mockReturnValue({ select });
   select.mockResolvedValue({ data: [], error: null });
@@ -50,4 +53,19 @@ describe("legacy admin CSV import", () => {
     expect(res.status).toBe(403);
     expect(upsert).not.toHaveBeenCalled();
   });
+});
+
+it("skips a legacy match and reports it without writing", async () => {
+  lookup.mockResolvedValueOnce(new Set(["fan@example.com"]));
+  const res = await POST(request("email\nFan@example.com"));
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({ processed: 0, notAdded: 1 });
+  expect(upsert).not.toHaveBeenCalled();
+});
+
+it("stops before writing when existing contacts cannot be checked", async () => {
+  lookup.mockResolvedValueOnce(null);
+  const res = await POST(request("email\nfan@example.com"));
+  expect(res.status).toBe(503);
+  expect(upsert).not.toHaveBeenCalled();
 });
