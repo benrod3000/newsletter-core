@@ -31,7 +31,7 @@ BEGIN
     #> '{f0000000-0000-4000-8000-000000000003,website,cities}'
     IS DISTINCT FROM '[{"name":"Los Angeles, CA, US","count":5}]'::jsonb
  THEN RAISE EXCEPTION 'city threshold or workspace visibility failed'; END IF;
-END $;
+END $$;
 SET LOCAL request.jwt.claims = '{"role":"authenticated","workspace_id":"f0000000-0000-4000-8000-000000000009"}';
 DO $$
 BEGIN
