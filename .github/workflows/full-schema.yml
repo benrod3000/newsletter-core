@@ -71,12 +71,21 @@ jobs:
       - name: Exercise database rate limiter
         run: |
           docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < scripts/sql/test-database-rate-limiter.sql
+      - name: Check aggregate contact inventory on disposable schema
+        run: |
+          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < scripts/sql/contact-email-inventory.sql
+      - name: Check source counts and isolation
+        run: |
+          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < scripts/sql/test-form-link-counts.sql
       - name: Generate local database types
         run: supabase gen types typescript --local > /tmp/database.types.ts
       - uses: actions/upload-artifact@v4
         with:
           name: local-database-types
           path: /tmp/database.types.ts
+      - name: Verify contact erasure rollback and concurrent enqueue
+        timeout-minutes: 3
+        run: python3 scripts/test-contact-erasure.py "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)"
       - name: Stop disposable project
         if: always()
         run: supabase stop --no-backup

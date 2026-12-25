@@ -21,6 +21,7 @@ const state = {
   eventCount: 500,
   candidates: [] as Row[],
   recentEvents: [] as Row[],
+  audits: [] as Row[],
   auditError: null as null | { message: string },
   deleted: [] as Row[],
 };
@@ -58,7 +59,10 @@ function makeClient() {
           isDelete = true;
           return builder;
         },
-        insert: () => Promise.resolve({ data: null, error: state.auditError }),
+        insert: (rows: Row[]) => {
+          state.audits.push(...rows);
+          return Promise.resolve({ data: null, error: state.auditError });
+        },
         then: (onOk: (v: unknown) => unknown) => resolve().then(onOk),
       });
 
@@ -103,6 +107,7 @@ beforeEach(() => {
   state.eventCount = 500;
   state.candidates = [{ id: "sub-1", email: "a@b.com", created_at: "2020-01-01T00:00:00Z" }];
   state.recentEvents = [];
+  state.audits = [];
   state.auditError = null;
   state.deleted = [];
 });
@@ -111,6 +116,8 @@ describe("runAutoClean", () => {
   it("deletes a long-disengaged subscriber when everything checks out", async () => {
     const result = await runAutoClean();
     expect(result.deleted).toBe(1);
+    expect(state.audits).toMatchObject([{ subscriber_id: "sub-1", subscriber_email: null }]);
+    expect(JSON.stringify(state.audits)).not.toContain("a@b.com");
   });
 
   it("refuses to delete when most of the workspace is unscored", async () => {
