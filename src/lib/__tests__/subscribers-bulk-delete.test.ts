@@ -93,6 +93,7 @@ describe("DELETE /api/clients/[workspaceId]/subscribers", () => {
     expect(deleteChain.in).toHaveBeenCalledWith("id", [ID_A]);
     expect(deleteChain.eq).toHaveBeenCalledWith("workspace_id", WS);
     expect(deleteChain.eq).toHaveBeenCalledWith("suppressed", false);
+    expect(deleteChain.eq).toHaveBeenCalledWith("consent_email_marketing", true);
   });
 
   it("rejects ids that are not UUIDs", async () => {
@@ -153,4 +154,16 @@ describe("DELETE /api/clients/[workspaceId]/subscribers", () => {
     const res = await DELETE(request({ ids: [ID_A] }), params);
     expect(res.status).toBe(500);
   });
+});
+
+it("checks consent at single deletion time even if the initial lookup succeeded", async () => {
+  const { DELETE } = await import("../../../app/api/clients/[workspaceId]/subscribers/[id]/route");
+  deleteChain.select.mockReturnValueOnce({
+    eq: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { id: ID_A }, error: null }) }) }),
+  }).mockResolvedValueOnce({ data: [], error: null });
+  const res = await DELETE(request({}), { params: Promise.resolve({ workspaceId: WS, id: ID_A }) });
+  expect(res.status).toBe(409);
+  expect(deleteChain.eq).toHaveBeenCalledWith("workspace_id", WS);
+  expect(deleteChain.eq).toHaveBeenCalledWith("suppressed", false);
+  expect(deleteChain.eq).toHaveBeenCalledWith("consent_email_marketing", true);
 });

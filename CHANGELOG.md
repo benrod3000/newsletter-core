@@ -2,6 +2,10 @@
 
 The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
 
+## December 25, 2026
+
+- Pending review. Require explicit email consent and no suppression at ordinary single, bulk and automatic contact deletion. Keep privacy erasure separate. Review retention and the workflow for never-consented contacts before rollout.
+
 ## December 24, 2026
 
 - Workspace CSV imports reject file-wide marketing consent with HTTP 422 before writes if any header is outside the supported contact fields. Unchecked imports still insert new contacts without consent and skip existing addresses. This does not synchronize suppression lists.
