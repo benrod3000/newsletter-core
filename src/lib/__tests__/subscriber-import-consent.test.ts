@@ -93,6 +93,37 @@ describe("workspace subscriber CSV import", () => {
     expect(upsert).not.toHaveBeenCalled();
   });
 
+  it.each(["status", "consent_email_marketing", "Email Marketing Status", "Suppressed", "custom_flag"])(
+    "blocks blanket permission before the first write for %s across chunks",
+    async (header) => {
+      const options = { confirmed: true, consent_confirmed: true };
+      for (const row of ["A@example.com,subscribed", "a@example.com,unsubscribed"]) {
+        const res = await invoke(request(`email,"${header}"\n${row}`, options));
+        expect(res.status).toBe(422);
+        expect((await res.json()).error).toContain("Uncheck email permission");
+      }
+      expect(upsert).not.toHaveBeenCalled();
+    }
+  );
+
+  it("imports mixed statuses without granting permission when unchecked", async () => {
+    const res = await invoke(request("email,status\na@example.com,subscribed\nb@example.com,unsubscribed", { confirmed: true }));
+    expect(res.status).toBe(200);
+    const [rows, options] = upsert.mock.calls[0];
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.consent_email_marketing).toBe(false);
+      expect(row.consented_at).toBeUndefined();
+    }
+    expect(options.ignoreDuplicates).toBe(true);
+  });
+
+  it("accepts attested contacts in the supported format", async () => {
+    const res = await invoke(request("email,first_name,city\nfan@example.com,Joe,Los Angeles", { consent_confirmed: true }));
+    expect(res.status).toBe(200);
+    expect(upsert.mock.calls[0][0][0].consent_email_marketing).toBe(true);
+  });
+
   it("reports committed rows when a later batch fails", async () => {
     const lines = Array.from({ length: 501 }, (_, i) => `person${i}@example.com`);
     select

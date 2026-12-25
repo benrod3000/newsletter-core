@@ -119,6 +119,19 @@ export const POST = withWorkspace<{ workspaceId: string }>(
     ["longitude", "longitude"],
   ];
 
+  // The dashboard repeats the header for every chunk. Reject unfamiliar
+  // columns even when this chunk looks clean: a later chunk could contain
+  // a conflicting opt-out for an address already inserted by this one.
+  if (consentConfirmed) {
+    const supported = new Set(["email", ...mappableFields.map(([, header]) => header)]);
+    if (headers.some((header) => !supported.has(header))) {
+      return NextResponse.json(
+        { error: "This file has extra columns that may include opt-outs. Uncheck email permission to import without consent, or use the sample format with opted-in contacts only." },
+        { status: 422 }
+      );
+    }
+  }
+
   /** A finite coordinate in range, or null. Text columns tolerate junk; these do not. */
   function parseCoordinate(value: string, max: number): number | null {
     const n = Number.parseFloat(value);
