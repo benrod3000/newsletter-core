@@ -23,6 +23,9 @@ declare
   sub text := payload->>'subject';
   addr text := lower(btrim(payload->>'email'));
   m public.workspace_users%rowtype;
+  organization uuid;
+  workspace uuid;
+  label text := btrim(payload->>'name');
 begin
   if op in ('begin','consume') then
     if d is null or d !~ '^[0-9a-f]{64}$' then return 'false'; end if;
@@ -51,6 +54,30 @@ begin
     insert into wordpress_private.links(subject,member,tenant) values(sub,m.id,m.workspace_id)
       on conflict do nothing;
     return to_jsonb(found);
+  end if;
+  -- Only called by the server after binding the confirmation to the
+  -- verified subject, address, browser and client. No automatic linking.
+  if op='signup' then
+    if d is null or d !~ '^[0-9a-f]{64}$' or sub is null or sub !~ '^[1-9][0-9]{0,15}$'
+      or addr is null or length(addr)>254 or addr !~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$'
+      or label is null or length(label) not between 1 and 80 or label ~ '[[:cntrl:]]'
+      then return 'false'; end if;
+    delete from wordpress_private.attempts where digest=d and expires>clock_timestamp();
+    if not found then return 'false'; end if;
+    perform pg_advisory_xact_lock(hashtextextended('wp-signup:' || addr,0));
+    if exists(select from public.workspace_users where lower(btrim(email))=addr)
+       or exists(select from wordpress_private.links where subject=sub)
+       then return 'false'; end if;
+    begin
+      insert into public.organizations(name) values(label) returning id into organization;
+      insert into public.clients(name,slug,org_id) values(label,'wp-' || gen_random_uuid()::text,organization)
+        returning id into workspace;
+      insert into public.workspace_users(workspace_id,email,password_hash,role,is_active)
+        values(workspace,addr,'oauth:' || gen_random_uuid()::text,'owner',true) returning * into m;
+      insert into wordpress_private.links(subject,member,tenant) values(sub,m.id,workspace);
+    exception when unique_violation then return 'false';
+    end;
+    return 'true';
   end if;
   if op='lookup' then
     select u.* into m from wordpress_private.links l join public.workspace_users u

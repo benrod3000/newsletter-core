@@ -6,8 +6,8 @@ const pool=new pg.Pool({host:'127.0.0.1',port:5432,user:'postgres',password:'loc
 after(()=>pool.end())
 const tenant=crypto.randomUUID(),member=crypto.randomUUID()
 await pool.query(`create role anon;create role authenticated;create role service_role;
-create table public.workspace_users(id uuid primary key,workspace_id uuid,role text,is_active boolean,email text,totp_enabled boolean);`)
-await pool.query('insert into workspace_users values ($1,$2,$3,true,$4,true)',[member,tenant,'owner','one@example.invalid'])
+create table public.organizations(id uuid primary key default gen_random_uuid(), name text);\ncreate table public.clients(id uuid primary key default gen_random_uuid(),name text,slug text unique,org_id uuid references public.organizations);\ncreate table public.workspace_users(id uuid primary key default gen_random_uuid(),workspace_id uuid,role text,is_active boolean,email text,totp_enabled boolean default false,password_hash text);`)
+await pool.query('insert into workspace_users(id,workspace_id,role,is_active,email,totp_enabled) values ($1,$2,$3,true,$4,true)',[member,tenant,'owner','one@example.invalid'])
 await pool.query(await readFile('supabase/migrations/20261219002000_wordpress_identity.sql','utf8'))
 const payload={member,tenant,subject:'42',email:'One@example.invalid'}
 async function run(op,data=payload){
@@ -43,4 +43,22 @@ test('scopes links, blocks replacement, observes MFA and deactivation',async()=>
   await pool.query('update workspace_users set is_active=true')
   assert.equal(await run('unlink'),true)
   assert.equal(await run('lookup'),true)
+})
+
+test('one signup wins concurrent confirmations, no orphaned workspaces',async()=>{
+  const data={subject:'900',email:'new@example.invalid',name:'Sample'}
+  const a={...data,digest:'5'.repeat(64)}, b={...data,subject:'901',digest:'6'.repeat(64)}
+  assert.equal(await run('signup',a),false)
+  for(const entry of [a,b]) assert.equal(await run('begin',entry),true)
+  const results=await Promise.all([run('signup',a),run('signup',b),run('signup',a)])
+  assert.equal(results.filter(Boolean).length,1)
+  for(const entry of [a,b]) assert.equal(await run('signup',entry),false)
+  const conflict={...data,email:'ONE@example.invalid',subject:'902',digest:'7'.repeat(64)}
+  await run('begin',conflict)
+  assert.equal(await run('signup',conflict),false)
+  for(const table of ['organizations','clients','wordpress_private.links'])
+    assert.equal((await pool.query('select * from '+table)).rowCount,1)
+  const user=(await pool.query("select * from workspace_users where email='new@example.invalid'")).rows[0]
+  assert.equal(user.role,'owner')
+  assert.equal(user.is_active,true)
 })

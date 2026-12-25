@@ -107,3 +107,27 @@ it("invalidates failed deliveries and limits mail requests",async()=>{
   const next=mocks.send.mock.calls[1][0].text.match(/\b\d{8}\b/)[0];
   expect(await flow.unlink({...proof,emailCode:next})).toBe(true);
 });
+
+it("binds signup confirmation to the verified profile and originating browser",async()=>{
+  const {flow,rpc}=fixture();
+  const states=new Set<string>();
+  rpc.mockImplementation(async (_,{op,payload})=>{
+    if(op==="begin") {states.add(payload.digest);return {data:true,error:null};}
+    return {data:op==="lookup"?false:states.delete(payload.digest),error:null};
+  });
+  const {url,cookie}=await flow.begin();
+  const browser=cookie.split(";")[0].split("=")[1];
+  const params=new URL(url).searchParams;
+  params.set("code","test");
+  vi.stubGlobal("fetch",vi.fn().mockResolvedValueOnce(Response.json({access_token:"fixture"}))
+    .mockResolvedValueOnce(Response.json({verified:true,ID:123,email})));
+  const pending=await flow.finish(params,browser);
+  if(pending.step!=="confirm-signup" || !("ticket" in pending)) throw new Error("missing confirmation");
+  const proof={...pending,name:"LA sessions",confirmed:true};
+  expect(await flow.confirmSignup(browser,{...proof,confirmed:false})).toBe(false);
+  expect(await flow.confirmSignup("a".repeat(64),proof)).toBe(false);
+  expect(await flow.confirmSignup(browser,{...proof,email:"other@example.invalid"})).toBe(false);
+  expect(await flow.confirmSignup(browser,{...proof,subject:"999"})).toBe(false);
+  expect(await flow.confirmSignup(browser,proof)).toBe(true);
+  expect(await flow.confirmSignup(browser,proof)).toBe(false);
+});

@@ -55,6 +55,11 @@ export function wordpressFlow(db:SupabaseClient<Database>,client:Client) {
     return createHash("sha256").update(JSON.stringify(["wordpress.com",client.clientId,client.redirectUri,
       state,browser,actor?"link":"login",actor?.tenant,actor?.member,actor?.binding])).digest("hex");
   }
+  function signupDigest(browser:string, subject:string, email:string, ticket:string) {
+    return createHash("sha256").update(JSON.stringify([
+      "wordpress-signup-v1",client.clientId,client.redirectUri,browser,subject,email,ticket
+    ])).digest("hex");
+  }
   const cookie="__Host-veloce-wp";
   const flags="; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=";
   async function begin(actor?:Member) {
@@ -71,7 +76,14 @@ export function wordpressFlow(db:SupabaseClient<Database>,client:Client) {
     if(actor) return {step:await run("link",{member:actor.member,tenant:actor.tenant,subject,email})===true
       ?"linked" as const:"unavailable" as const};
     const row=await run("lookup",{subject,email});
-    if(typeof row==="boolean") return {step:row?"sign-in-to-link" as const:"confirm-signup" as const};
+    if(row===true) return {step:"sign-in-to-link" as const};
+    if(row===false) {
+      if(isDemoAccount(email)) return {step:"unavailable" as const};
+      const ticket=randomBytes(32).toString("hex");
+      if(await run("begin",{digest:signupDigest(browser,subject,email,ticket)})!==true)
+        throw new Error("Cannot prepare signup");
+      return {step:"confirm-signup" as const,subject,email,ticket};
+    }
     if(!row || typeof row!=="object" || Array.isArray(row) || typeof row.id!=="string" ||
       typeof row.workspace_id!=="string" || typeof row.role!=="string" ||
       typeof row.is_active!=="boolean" || typeof row.totp_enabled!=="boolean") return {step:"unavailable" as const};
@@ -83,6 +95,17 @@ export function wordpressFlow(db:SupabaseClient<Database>,client:Client) {
     clearCookie:cookie+"="+flags+"0",
     begin:()=>begin(),
     finish:(params:URLSearchParams,browser:string)=>finish(params,browser),
+    // Internal only. A future HTTP handler must require same-origin POST,
+    // Turnstile and signup rate limits. Never put the ticket in a URL.
+    async confirmSignup(browser:string, input:{subject:string;email:string;ticket:string;name:string;confirmed:boolean}) {
+      const {subject,email,ticket,name,confirmed}=input;
+      if(confirmed!==true || typeof browser!=="string" || !/^[a-f0-9]{64}$/.test(browser) ||
+         typeof ticket!=="string" || !/^[a-f0-9]{64}$/.test(ticket) ||
+         typeof subject!=="string" || !/^[1-9][0-9]{0,15}$/.test(subject) ||
+         typeof email!=="string" || email.length>254 || isDemoAccount(email) ||
+         typeof name!=="string" || !name.trim() || name.trim().length>80) return false;
+      return await run("signup",{digest:signupDigest(browser,subject,email,ticket),subject,email,name:name.trim()})===true;
+    },
     async status(authorization:string) {
       const {member,tenant,emailOnly}=await memberFor(authorization);
       const linked=await run("status",{member,tenant});
