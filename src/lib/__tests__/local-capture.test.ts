@@ -86,7 +86,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("saved submissions reach only t
     suppressed_reason: "unsubscribe", consent_email_marketing: false, consent_analytics_tracking: false }]);
 }, 30000);
 
-test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("CSV routes respect legacy suppression and concurrent imports", async () => {
+test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("CSV import and filtered export preserve suppression and workspace boundaries", async () => {
   expect(process.env.GITHUB_ACTIONS).toBe("true");
   expect(process.env.SUPABASE_URL).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
   const db = getSupabaseClient();
@@ -99,7 +99,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("CSV routes respect legacy supp
   await db.from("workspace_users").insert({ id: user, workspace_id: ws, email: owner,
     password_hash: "disabled", role: "owner", is_active: true }).throwOnError();
   await db.from("subscribers").insert([
-    { workspace_id: ws, email: "Fan@Example.invalid", suppressed: true, consent_email_marketing: false },
+    { workspace_id: ws, email: "Fan@Example.invalid", suppressed_reason: "unsubscribe", suppressed: true, consent_email_marketing: false },
     { workspace_id: other, email: "Tour@Example.invalid", suppressed: true, consent_email_marketing: false },
   ]).throwOnError();
   const { POST: client } = await import("../../../app/api/clients/[workspaceId]/subscribers/import/route");
@@ -131,6 +131,42 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("CSV routes respect legacy supp
       .eq("workspace_id", ws).throwOnError();
     expect(data).toHaveLength(3);
     expect(data).toContainEqual({ email: "Fan@Example.invalid", suppressed: true, consent_email_marketing: false });
+
+    const { GET: exportCsv } = await import("../../../app/api/clients/[workspaceId]/subscribers/export/route");
+    const download = (query: string, workspaceId = ws) => exportCsv(
+      new NextRequest("http://localhost/export?" + query, { headers: { Authorization: "Bearer " + token } }),
+      { params: Promise.resolve({ workspaceId }) }
+    );
+    // Fixture values have no delimiters. Escaping special values is tested separately.
+    async function exported(query: string) {
+      const response = await download(query);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-type")).toContain("text/csv");
+      expect(response.headers.get("cache-control")).toContain("no-store");
+      const [header, ...rows] = (await response.text()).trimEnd().split("\n");
+      const keys = header.split(",");
+      return rows.map(line => {
+        const values = line.split(",");
+        expect(values).toHaveLength(keys.length);
+        return Object.fromEntries(keys.map((key, i) => [key, values[i]]));
+      });
+    }
+    const optedOut = await exported("status=unsubscribed&search=fan");
+    expect(optedOut).toHaveLength(1);
+    expect(optedOut[0]).toMatchObject({
+      email: "Fan@Example.invalid", status: "suppressed", consent_email_marketing: "false"
+    });
+    const confirmed = await exported("status=confirmed&search=fan");
+    expect(confirmed).toHaveLength(1);
+    expect(confirmed[0]).toMatchObject({
+      email: "fan+show@example.invalid", status: "confirmed", consent_email_marketing: "true"
+    });
+    expect(await exported("status=suppressed&search=tour")).toEqual([]);
+    expect(await exported("search=tour")).toHaveLength(1);
+    expect((await download("status=confirmed&status=suppressed")).status).toBe(400);
+    const denied = await download("", other);
+    expect([401, 403, 404]).toContain(denied.status);
+    expect(await denied.text()).not.toContain("Tour@Example.invalid");
   } finally {
     vi.unstubAllEnvs();
   }
