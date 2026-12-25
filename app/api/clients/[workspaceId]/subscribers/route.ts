@@ -218,6 +218,7 @@ export const DELETE = withWorkspace(
       .in("id", parsed.data.ids)
       .eq("workspace_id", ctx.workspaceId)
       .eq("suppressed", false)
+      .eq("consent_email_marketing", true)
       .select("id");
 
     if (error) {

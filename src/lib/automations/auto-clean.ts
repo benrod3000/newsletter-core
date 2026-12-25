@@ -148,6 +148,7 @@ async function cleanWorkspace(
       // auto-clean would delete precisely the records that stop the address being
       // mailed again, and it would do it on a timer with no human involved.
       .eq("suppressed", false)
+      .eq("consent_email_marketing", true)
       // Signed up long enough ago to have had the chance to engage. This is a
       // necessary condition, not the criterion - the engagement check below is.
       .lt("created_at", cutoff)
@@ -208,6 +209,7 @@ async function cleanWorkspace(
     .in("id", toDelete.map((s) => s.id))
     .eq("workspace_id", workspaceId)
     .eq("suppressed", false)
+    .eq("consent_email_marketing", true)
     .select("id");
 
   if (deleteErr) throw new Error(deleteErr.message);

@@ -40,6 +40,7 @@ export const DELETE = withWorkspace<{ workspaceId: string; id: string }>(
       .eq("id", id)
       .eq("workspace_id", ctx.workspaceId)
       .eq("suppressed", false)
+      .eq("consent_email_marketing", true)
       .select("id");
 
     if (deleteError) {
@@ -48,7 +49,7 @@ export const DELETE = withWorkspace<{ workspaceId: string; id: string }>(
     }
 
     if (!removed?.length) {
-      return NextResponse.json({ error: "Contact no longer exists or is protected by suppression" }, { status: 409 });
+      return NextResponse.json({ error: "Contact is missing, suppressed or lacks email consent. Review before removal." }, { status: 409 });
     }
 
     await audit(req, ctx, AUDIT_ACTIONS.SUBSCRIBER_DELETED, { deleted: 1, ids: [id], source: "single" });

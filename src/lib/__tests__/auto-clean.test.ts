@@ -14,6 +14,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 type Row = Record<string, unknown>;
 
+const consentFilter = vi.fn();
 const state = {
   workspaces: [{ id: "ws-1" }] as Row[],
   totalSubscribers: 1000,
@@ -44,7 +45,10 @@ function makeClient() {
           if (opts?.head) isHeadCount = true;
           return builder;
         },
-        eq: () => builder,
+        eq: (field: string, value: unknown) => {
+          if (field === "consent_email_marketing") consentFilter(isDelete, value);
+          return builder;
+        },
         in: () => builder,
         gt: () => builder,
         lt: () => builder,
@@ -116,6 +120,8 @@ describe("runAutoClean", () => {
   it("deletes a long-disengaged subscriber when everything checks out", async () => {
     const result = await runAutoClean();
     expect(result.deleted).toBe(1);
+    expect(consentFilter).toHaveBeenCalledWith(false, true);
+    expect(consentFilter).toHaveBeenCalledWith(true, true);
     expect(state.audits).toMatchObject([{ subscriber_id: "sub-1", subscriber_email: null }]);
     expect(JSON.stringify(state.audits)).not.toContain("a@b.com");
   });
