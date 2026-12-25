@@ -16,7 +16,7 @@ const emptyLocation = (): Location => ({
  */
 export async function resolveFormLocation(
   collectLocation: boolean,
-  body: { postal_code?: unknown; browser_latitude?: unknown; browser_longitude?: unknown },
+  body: { device_location_consent?: unknown; postal_code?: unknown; browser_latitude?: unknown; browser_longitude?: unknown },
   lookupIp: () => Promise<Location | null>
 ) {
   const declaredPostal = typeof body.postal_code === "string"
@@ -24,7 +24,8 @@ export async function resolveFormLocation(
   const submission = emptyLocation();
   let locationSource: "disabled" | "unavailable" | "browser_reported" | "ip_estimate" = collectLocation === true ? "unavailable" : "disabled";
   if (collectLocation === true) {
-    const browser = coordinates(body.browser_latitude, body.browser_longitude);
+    const browser = body.device_location_consent === true
+      ? coordinates(body.browser_latitude, body.browser_longitude) : null;
     if (browser) {
       Object.assign(submission, browser);
       locationSource = "browser_reported";

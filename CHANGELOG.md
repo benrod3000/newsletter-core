@@ -4,6 +4,7 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 24, 2026
 
+- Require explicit device_location_consent for browser coordinates. Older forms fall back to configured IP estimates. The submission retry key remains unchanged.
 - Show the three largest current city groups per acquisition link with at least five distinct new contacts each.
 - Separate new contacts, existing matches and unclassified historical submissions by link. Record optional, allowlisted form link labels and report submission totals by link. Apply the link_source migration before deploying the submit endpoint.
 

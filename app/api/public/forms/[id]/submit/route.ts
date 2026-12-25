@@ -52,6 +52,7 @@ export async function OPTIONS() {
  *   sms_consent?: boolean,
  *   postal_code?: string,
  *   message?: string,
+ *   device_location_consent?: boolean,
  *   browser_latitude?: number,
  *   browser_longitude?: number,
  *   turnstile_token?: string,
@@ -99,6 +100,7 @@ export async function POST(
     displayed_subscription?: boolean;
     postal_code?: string;
     message?: string;
+    device_location_consent?: boolean;
     browser_latitude?: number;
     browser_longitude?: number;
     turnstile_token?: string;
