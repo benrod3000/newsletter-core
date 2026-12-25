@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 25, 2026
 
+- Provider tests now require an owner, a saved sender and an explicitly non-sandbox workspace. Use the primary campaign sender first, label Resend correctly and report provider acceptance only when the dispatcher confirms it.
+
 - Preserve pending reconciliation after an uncertain email dispatch if a later permission check stops the retry or the retry is rejected. Close known failures on reserved recipients directly because the legacy completion RPC can leave them pending and ineligible for reclaim. No schema changes.
 
 - Both CSV routes check legacy mixed-case and padded addresses within the workspace before writing. Skip matches without changing consent and stop the request if lookup fails. Exact uniqueness still handles concurrent normalized CSV writes. No historical deduplication or protection against concurrent non-normalized writes by other systems.
