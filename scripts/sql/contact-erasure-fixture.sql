@@ -20,6 +20,9 @@ BEGIN
   SELECT * INTO contact FROM public.subscribers WHERE workspace_id=w AND id=s FOR UPDATE;
   IF NOT FOUND THEN RETURN 'missing'; END IF;
   IF contact.suppressed IS NOT FALSE OR contact.consent_email_marketing IS NOT TRUE
+     OR EXISTS (SELECT FROM public.widget_submissions WHERE subscriber_id=s)
+     OR EXISTS (SELECT FROM public.widget_events WHERE subscriber_id=s)
+     OR EXISTS (SELECT FROM public.automation_logs WHERE subscriber_id=s)
      OR EXISTS (SELECT FROM public.campaign_job_recipients WHERE subscriber_id=s)
      OR EXISTS (SELECT FROM public.campaign_events WHERE subscriber_id=s AND workspace_id IS DISTINCT FROM w)
   THEN RETURN 'review'; END IF;

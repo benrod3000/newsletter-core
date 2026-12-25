@@ -1,0 +1,57 @@
+-- Disposable database only. Runner rolls back the fixture and every mutation.
+DO $$
+DECLARE
+  w uuid := 'f0000000-0000-4000-8000-000000000002';
+  s uuid := 'f0000000-0000-4000-8000-000000000003';
+  form_id uuid := gen_random_uuid();
+  list_key uuid := gen_random_uuid();
+  actor_id uuid := gen_random_uuid();
+  automation_key uuid := gen_random_uuid();
+BEGIN
+  INSERT INTO public.widgets(id, workspace_id, name, slug) VALUES(form_id,w,'Fixture','ci-retention');
+  INSERT INTO public.subscriber_lists(id,workspace_id,name) VALUES(list_key,w,'Fixture');
+  INSERT INTO public.subscriber_list_memberships(workspace_id,subscriber_id,list_id) VALUES(w,s,list_key);
+  INSERT INTO public.subscriber_notes(workspace_id,subscriber_id,note) VALUES(w,s,'fixture');
+  INSERT INTO public.subscriber_tags(workspace_id,subscriber_id,tag) VALUES(w,s,'fixture');
+  INSERT INTO public.workspace_users(id,workspace_id,email,password_hash,role,is_active)
+    VALUES(actor_id,w,'retention@example.invalid','disabled','owner',false);
+  INSERT INTO public.automation_triggers(id,workspace_id,name,trigger_type,created_by,is_active)
+    VALUES(automation_key,w,'Fixture','subscriber_joined',actor_id,false);
+  INSERT INTO public.automation_logs(automation_id,workspace_id,subscriber_id,trigger_event)
+    VALUES(automation_key,w,s,'{"fixture":true}');
+  IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+    THEN RAISE EXCEPTION 'automation history ignored'; END IF;
+  DELETE FROM public.automation_logs WHERE automation_id=automation_key;
+
+  INSERT INTO public.widget_events(widget_id,workspace_id,subscriber_id,event_type)
+    VALUES(form_id,w,s,'submission');
+  IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+    THEN RAISE EXCEPTION 'form event ignored'; END IF;
+  DELETE FROM public.widget_events WHERE widget_id=form_id;
+
+  INSERT INTO public.widget_submissions(widget_id,workspace_id,subscriber_id,email,ip_address,user_agent,referrer,postal_code)
+    VALUES(form_id,w,s,'fixture@example.invalid','192.0.2.1','fixture','https://example.invalid','90001');
+  IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+    OR EXISTS (SELECT FROM public.gdpr_audit_events WHERE subscriber_id=s AND action='delete')
+    OR NOT EXISTS (SELECT FROM public.campaign_events WHERE subscriber_id=s AND metadata='{"private":true}')
+    THEN RAISE EXCEPTION 'review should preserve linked records without claiming erasure'; END IF;
+
+  -- Contrast ordinary removal with the guarded erasure prototype.
+  INSERT INTO public.widget_events(widget_id,workspace_id,subscriber_id,event_type)
+    VALUES(form_id,w,s,'submission');
+  INSERT INTO public.automation_logs(automation_id,workspace_id,subscriber_id,trigger_event)
+    VALUES(automation_key,w,s,'{"fixture":true}');
+  DELETE FROM public.subscribers WHERE workspace_id=w AND id=s AND suppressed=false;
+  IF NOT FOUND THEN RAISE EXCEPTION 'fixture contact not removed'; END IF;
+  IF EXISTS (SELECT FROM public.subscriber_notes WHERE subscriber_id=s)
+    OR EXISTS (SELECT FROM public.subscriber_tags WHERE subscriber_id=s)
+    OR EXISTS (SELECT FROM public.subscriber_list_memberships WHERE subscriber_id=s)
+    THEN RAISE EXCEPTION 'review dependent record retention'; END IF;
+  IF NOT EXISTS (SELECT FROM public.widget_submissions WHERE widget_id=form_id AND subscriber_id IS NULL
+        AND email='fixture@example.invalid' AND ip_address IS NOT NULL AND user_agent IS NOT NULL
+        AND referrer IS NOT NULL AND postal_code IS NOT NULL)
+    OR NOT EXISTS (SELECT FROM public.widget_events WHERE widget_id=form_id AND subscriber_id=s)
+    OR NOT EXISTS (SELECT FROM public.automation_logs WHERE automation_id=automation_key AND subscriber_id IS NULL)
+    OR NOT EXISTS (SELECT FROM public.campaign_events WHERE workspace_id=w AND subscriber_id IS NULL AND email='ci-webhook@example.invalid')
+    THEN RAISE EXCEPTION 'retention behavior changed: review erasure and user-facing notices'; END IF;
+END $$;

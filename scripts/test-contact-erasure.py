@@ -31,6 +31,8 @@ def expect(actual, expected):
 
 # First run all single-session assertions with rollback. The second setup must
 # commit so independent sessions can see it. CI destroys this database afterward.
+retention = (root / "test-contact-retention.sql").read_text()
+sql("BEGIN;\n" + setup + retention + "\nROLLBACK;")
 sql("BEGIN;\n" + setup + checks + "\nROLLBACK;")
 sql("BEGIN;\n" + setup + f"""
 INSERT INTO public.campaign_jobs(id,workspace_id,total) VALUES ({j},{w},1);
