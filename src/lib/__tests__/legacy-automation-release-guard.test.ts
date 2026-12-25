@@ -122,7 +122,7 @@ describe("legacy automation release guard", () => {
         case "subscribers": return chain(subscriber);
         case "widget_submissions": return submission;
         case "widget_events": return event;
-        case "clients": return chain(null);
+        case "clients": return chain({ sandbox_mode: false });
         default: throw Error(`Unexpected form query: ${table}`);
       }
     });
