@@ -384,12 +384,10 @@ export async function POST(
     // shows it on screen, and a feedback widget has nothing to deliver.
     if (downloadUrl && widget.type === "lead_magnet") {
       try {
-        // The workspace's logo and colours, so the first email a subscriber ever
-        // gets looks like the site they signed up on. A failed read is not worth
-        // blocking delivery over - resolveBranding falls back to the defaults.
-        const { data: brandRow } = await supabase
+        // Transactional delivery bypasses campaign dispatch. Check sandbox here too.
+        const { data: brandRow, error: workspaceError } = await supabase
           .from("clients")
-          .select(BRANDING_COLUMNS)
+          .select(`${BRANDING_COLUMNS}, sandbox_mode`)
           .eq("id", workspaceId)
           .maybeSingle();
 
@@ -404,7 +402,10 @@ export async function POST(
 
         // A suppressed, deleted or reassigned address no longer matches.
         // A failed lookup also cannot establish that it is safe to send.
-        if (permissionError || !savedPermission) {
+        if (workspaceError || !brandRow || brandRow.sandbox_mode !== false) {
+          if (workspaceError) logError(workspaceError, { route: "public.forms.submit.sandbox", widgetId: id });
+          leadMagnetReason = "Email delivery unavailable.";
+        } else if (permissionError || !savedPermission) {
           if (permissionError) {
             logError(permissionError, { route: "public.forms.submit.recheck", widgetId: id });
           }
