@@ -14,6 +14,16 @@ export const GET = withWorkspace<{ workspaceId: string }>(
   const windowDays = Number.isFinite(daysParam) ? Math.min(Math.max(daysParam, 1), 90) : 0;
   const since = windowDays > 0 ? new Date(Date.now() - windowDays * 86400000).toISOString() : null;
 
+  const metric = url.searchParams.get("metric") ?? "open";
+  if (metric !== "open" && metric !== "click") return NextResponse.json({ error: "Invalid metric" }, { status: 400 });
+  const zone = url.searchParams.get("timeZone");
+  let clock: Intl.DateTimeFormat | undefined;
+  try {
+    if (zone) clock = new Intl.DateTimeFormat("en-US", { timeZone: zone, hour: "2-digit", hourCycle: "h23", weekday: "short" });
+  } catch {
+    return NextResponse.json({ error: "Invalid time zone" }, { status: 400 });
+  }
+
   // Buckets were computed in the server's timezone (UTC on Vercel), so "best
   // hour to send" was wrong for everyone outside UTC. The client passes its
   // offset (Date#getTimezoneOffset: minutes to add to local to reach UTC).
@@ -44,7 +54,8 @@ export const GET = withWorkspace<{ workspaceId: string }>(
           .from("campaign_events")
           .select("id, occurred_at")
           .eq("workspace_id", workspaceId)
-          .eq("event_type", "open")
+          .eq("event_type", metric)
+          .eq("channel", "email")
           .order("id", { ascending: true })
           .limit(pageSize);
         if (since) q = q.gte("occurred_at", since);
@@ -56,8 +67,14 @@ export const GET = withWorkspace<{ workspaceId: string }>(
       return NextResponse.json({ error: "Failed to load heatmap" }, { status: 500 });
     }
 
+    const summary = {
+      metric, totalEvents: events.length,
+      ...(metric === "open" ? { totalOpens: events.length } : { totalClicks: events.length }),
+      windowDays: windowDays || null, timeZone: clock?.resolvedOptions().timeZone ?? null,
+      tzOffsetMinutes: clock ? null : tzOffsetMin,
+    };
     if (events.length === 0) {
-      return NextResponse.json({ hours: [], days: [], matrix: [], totalOpens: 0, bestHour: -1, bestDay: -1 });
+      return NextResponse.json({ hours: [], days: [], matrix: [], ...summary, bestHour: -1, bestDay: -1 });
     }
 
 
@@ -69,11 +86,19 @@ export const GET = withWorkspace<{ workspaceId: string }>(
     const matrix = Array.from({ length: 7 }, () => new Array(24).fill(0));
 
     for (const e of events) {
-      // Shift into the viewer's local time, then read UTC parts so the bucket
-      // is independent of whatever timezone this server happens to run in.
-      const d = new Date(new Date(e.occurred_at).getTime() - tzOffsetMin * 60000);
-      const hour = d.getUTCHours();
-      const day = d.getUTCDay();
+      const d = new Date(e.occurred_at);
+      if (!Number.isFinite(d.getTime())) throw new Error("Invalid event time");
+      let hour: number;
+      let day: number;
+      if (clock) {
+        const parts = clock.formatToParts(d);
+        hour = Number(parts.find(p => p.type === "hour")?.value);
+        day = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"].indexOf(parts.find(p => p.type === "weekday")?.value ?? "");
+      } else {
+        d.setTime(d.getTime() - tzOffsetMin * 60000);
+        hour = d.getUTCHours();
+        day = d.getUTCDay();
+      }
       hours[hour]++;
       days[day]++;
       matrix[day][hour]++;
@@ -89,14 +114,13 @@ export const GET = withWorkspace<{ workspaceId: string }>(
       // nested per-hour objects since the client only needs raw counts to re-derive
       // percentages against whatever subset it's currently viewing.
       matrix: matrix.map((counts, day) => ({ day, counts })),
-      totalOpens: events.length,
+      ...summary,
       bestHour: hours.indexOf(Math.max(...hours)),
       bestDay: days.indexOf(Math.max(...days)),
-      windowDays: windowDays || null,
-      tzOffsetMinutes: tzOffsetMin,
     });
-  } catch (e: any) {
-    return NextResponse.json({ error: e?.message }, { status: 500 });
+  } catch (e) {
+    logError(e, { route: "clients.analytics.heatmap", workspaceId });
+    return NextResponse.json({ error: "Failed to load heatmap" }, { status: 500 });
   }
 },
   { minRole: "viewer" }

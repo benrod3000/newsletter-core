@@ -4,6 +4,16 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 24, 2026
 
+- Workspace CSV imports reject file-wide marketing consent with HTTP 422 before writes if any header is outside the supported contact fields. Unchecked imports still insert new contacts without consent and skip existing addresses. This does not synchronize suppression lists.
+
+- Skip Capture Form download emails unless the workspace explicitly has sandbox mode off. Retain the immediate file fallback.
+
+- Require explicit device_location_consent for browser coordinates. Older forms fall back to configured IP estimates. The submission retry key remains unchanged.
+- Show the three largest current city groups per acquisition link with at least five distinct new contacts each.
+- Separate new contacts, existing matches and unclassified historical submissions by link. Record optional, allowlisted form link labels and report submission totals by link. Apply the link_source migration before deploying the submit endpoint.
+
+- Email activity supports open and click counts by local hour and weekday with historical timezone offsets. Opens remain the default.
+
 ### Contact privacy
 
 - Add a read-only email collision inventory and disposable mixed-case reimport test. CSV behavior remains unchanged.

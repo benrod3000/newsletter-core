@@ -79,7 +79,11 @@ function mockData(existing: boolean, permission: boolean, race = false, failure 
         if (table === "widget_submissions") return { data: keys.has(key) ? { id: key } : null };
         if (table === "subscriber_list_memberships") return { data: member ? { id: 1 } : null };
         if (table === "widgets") return { data: { ...widget, type, fields: { phone: { required: true } }, list_id: "list" } };
-        if (table === "clients") return { data: null };
+        if (table === "clients") {
+          if (failure === "workspace-missing") return { data: null };
+          if (failure === "workspace-error") return { data: null, error: { message: "read failed" } };
+          return { data: { sandbox_mode: failure === "workspace-unknown" ? null : failure === "sandbox" } };
+        }
         if (columns === "consent_analytics_tracking") {
           if (failure === "lookup") return { data: null, error: { code: "lookup_failure" } };
           if (failure === "late_opt_out" && filters.get("suppressed") === false) return { data: null };
@@ -207,6 +211,13 @@ describe("Capture Form submission permissions", () => {
     expect((await submit(true, true, "bad")).status).toBe(400);
     expect(mocks.from).not.toHaveBeenCalled();
   });
+  it.each(["sandbox", "workspace-missing", "workspace-error", "workspace-unknown"])(
+    "keeps the file fallback without sending for %s", async state => {
+      mockData(false, false, false, state);
+      const response = await submit(true);
+      expect(await response.json()).toMatchObject({ ok: true, email_sent: false, download_url: expect.any(String) });
+      expect(mocks.deliver).not.toHaveBeenCalled();
+    });
   it("records a new grant and uses the persisted choice for requested delivery", async () => {
     const db = mockData(false, true);
     expect((await submit(true)).status).toBe(200);
