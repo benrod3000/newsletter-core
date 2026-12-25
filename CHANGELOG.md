@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 24, 2026
 
+- Workspace CSV imports reject file-wide marketing consent with HTTP 422 before writes if any header is outside the supported contact fields. Unchecked imports still insert new contacts without consent and skip existing addresses. This does not synchronize suppression lists.
+
 - Skip Capture Form download emails unless the workspace explicitly has sandbox mode off. Retain the immediate file fallback.
 
 - Require explicit device_location_consent for browser coordinates. Older forms fall back to configured IP estimates. The submission retry key remains unchanged.
