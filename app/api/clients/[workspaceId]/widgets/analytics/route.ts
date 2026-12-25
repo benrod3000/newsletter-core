@@ -36,7 +36,7 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
     const sourceResult = await db.rpc("form_link_counts", {
       p_workspace: ctx.workspaceId, p_start: start, p_end: end,
     });
-    const sources = sourceResult.error ? null : sourceResult.data as Record<string, Record<string, { total: number; new: number; existing: number; unknown: number }>> | null;
+    const sources = sourceResult.error ? null : sourceResult.data as Record<string, Record<string, { total: number; new: number; existing: number; unknown: number; cities: { name: string; count: number }[] }>> | null;
     const widgets = [];
     // At most eight concurrent count requests, with no raw event row transfer.
     for (let i = 0; i < rows.length; i += 4) {
