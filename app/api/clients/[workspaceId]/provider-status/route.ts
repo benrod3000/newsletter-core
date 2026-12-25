@@ -85,7 +85,7 @@ export const GET = withWorkspace(async ({ ctx }) => {
     const missing: string[] = [];
     if (!client.ses_access_key) missing.push("AWS Access Key");
     if (!client.ses_secret_key) missing.push("AWS Secret Key");
-    if (!client.ses_from_email) missing.push("SES From Email");
+    if (!client.sender_email?.trim() && !client.ses_from_email?.trim()) missing.push("SES From Email");
 
     status.missing_fields = missing;
     status.configured = missing.length === 0;

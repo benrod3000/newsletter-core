@@ -4,7 +4,9 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 25, 2026
 
-- Provider status reports sandbox mode without probing external services. Keep untested keys and sender verification unknown. Added disposable filtered CSV export checks for owner, viewer and workspace isolation.
+- Report sandbox mode without probing providers. Keep unverified keys and senders unknown. Check viewer export denial on disposable Supabase.
+
+- Provider tests now require an owner, a saved sender and an explicitly non-sandbox workspace. Use the primary campaign sender first, label Resend correctly and report provider acceptance only when the dispatcher confirms it.
 
 - Preserve pending reconciliation after an uncertain email dispatch if a later permission check stops the retry or the retry is rejected. Close known failures on reserved recipients directly because the legacy completion RPC can leave them pending and ineligible for reclaim. No schema changes.
 
