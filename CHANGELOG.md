@@ -2,6 +2,10 @@
 
 The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
 
+## December 26, 2026
+
+- I checked a live broadcast in Gmail. The footer worked, but the one-click unsubscribe headers were missing. Veloce now passes both headers to Resend. Download emails also use the one-click endpoint while keeping the confirmation page for anyone who clicks the footer. A follow-up inbox check is still pending.
+
 ## December 25, 2026
 
 - Campaign tests now stop before dispatch if sandbox mode is on or unknown. A simulated result cannot authorize a broadcast.
