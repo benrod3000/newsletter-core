@@ -1,0 +1,92 @@
+import { randomUUID } from "node:crypto";
+import { expect, test, vi } from "vitest";
+import { getSupabaseClient } from "../supabase";
+import { wordpressFlow } from "../wordpress-flow";
+import { confirmWordPressRegistration } from "../wordpress-registration";
+
+vi.mock("../rate-limit", () => ({ rateLimit: async () => ({allowed:true}) }));
+vi.mock("../turnstile", () => ({ verifyTurnstileToken: async (t:string) => t === "synthetic" }));
+vi.mock("../client-ip", () => ({ getClientIp: () => "192.0.2.1" }));
+vi.mock("../email-sender", () => ({ sendTransactionalEmail: vi.fn() }));
+
+test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("WordPress Connect registration and returning identity use the migrated database", async () => {
+  expect(process.env.GITHUB_ACTIONS).toBe("true");
+  const base = process.env.SUPABASE_URL!;
+  expect(base).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
+  const db = getSupabaseClient();
+  const origin = "https://example.invalid";
+  const flow = wordpressFlow(db, {
+    clientId:"123", secret:"fixture", redirectUri:origin + "/api/auth/oauth/wordpress/callback",
+  });
+  const name = "Pilot " + randomUUID();
+  const email = randomUUID() + "@example.invalid";
+  const profile = {ID:472601, email, verified:true, email_verified:true, phone_account:false};
+  const original = globalThis.fetch;
+  let exchanges = 0;
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (new URL(url).origin === base) return original(input,init);
+    if (url === "https://public-api.wordpress.com/oauth2/token") {
+      exchanges++;
+      return Response.json({access_token:"fixture", token_type:"bearer", scope:"auth"});
+    }
+    if (url === "https://public-api.wordpress.com/rest/v1.1/me") return Response.json(profile);
+    throw new Error("Unexpected external request");
+  });
+  async function begin() {
+    const {url,cookie} = await flow.begin();
+    const state = new URL(url).searchParams.get("state")!;
+    const browser = cookie.split(";")[0].split("=")[1];
+    const query = new URLSearchParams({state,code:randomUUID()});
+    return {browser,query,finish:()=>flow.finish(query,browser)};
+  }
+  try {
+    const denied = await begin();
+    denied.query.delete("code");
+    denied.query.set("error","access_denied");
+    await expect(denied.finish()).rejects.toThrow();
+    denied.query.delete("error");
+    denied.query.set("code","unused");
+    await expect(denied.finish()).rejects.toThrow();
+    expect(exchanges).toBe(0);
+
+    const first = await begin();
+    await expect(flow.finish(first.query,"0".repeat(64))).rejects.toThrow();
+    const proof = await first.finish();
+    await expect(first.finish()).rejects.toThrow();
+    expect(exchanges).toBe(1);
+    if (proof.step !== "confirm-signup") throw new Error("Expected explicit confirmation");
+    const members = () => db.from("workspace_users").select("id,workspace_id,role")
+      .eq("email",email).throwOnError();
+    expect((await members()).data).toEqual([]);
+    const confirm = (browser:string) => confirmWordPressRegistration(new Request(origin+"/confirm", {
+      method:"POST", headers:{"content-type":"application/json",origin,cookie:"__Host-veloce-wp="+browser},
+      body:JSON.stringify({...proof,name,confirmed:true,turnstile_token:"synthetic"}),
+    }),origin,flow);
+    expect(await confirm("0".repeat(64))).toBe(false);
+    expect((await members()).data).toEqual([]);
+    const results = await Promise.all([confirm(first.browser),confirm(first.browser)]);
+    expect(results.sort()).toEqual([false,true]);
+    expect(await confirm(first.browser)).toBe(false);
+
+    const {data:org} = await db.from("organizations").select("id").eq("name",name).single().throwOnError();
+    const {data:workspace} = await db.from("clients").select("id").eq("org_id",org.id).single().throwOnError();
+    const {data:owners} = await members();
+    expect(owners).toEqual([{id:expect.any(String),workspace_id:workspace.id,role:"owner"}]);
+    const linked = {membershipId:owners[0].id,workspaceId:workspace.id};
+    expect(await (await begin()).finish()).toEqual({...linked,step:"continue-login"});
+
+    profile.ID++;
+    expect(await (await begin()).finish()).toEqual({step:"sign-in-to-link"});
+    profile.ID--;
+    profile.email = "changed@example.invalid";
+    expect(await (await begin()).finish()).toEqual({step:"unavailable"});
+    profile.email = email;
+    await db.from("workspace_users").update({totp_enabled:true}).eq("id",linked.membershipId).throwOnError();
+    expect(await (await begin()).finish()).toEqual({...linked,step:"require-totp"});
+    await db.from("workspace_users").update({is_active:false}).eq("id",linked.membershipId).throwOnError();
+    expect(await (await begin()).finish()).toEqual({step:"unavailable"});
+  } finally {
+    vi.unstubAllGlobals();
+  }
+}, 30000);
