@@ -11,6 +11,7 @@ const { chromium } = await import(pathToFileURL(deps + '/node_modules/playwright
 const ws = "'f0000000-0000-4000-8000-000000000002'"
 const address = 'after-rotation@example.invalid'
 const inbox = []
+const recipients = new Map()
 function sql(query) {
   return execFileSync('docker', ['exec','-i',container,'psql','-XqAt','-U','postgres','-d','postgres','-v','ON_ERROR_STOP=1'],
     { input: 'SET ROLE service_role; ' + query, encoding:'utf8', timeout:10000 }).trim()
@@ -43,11 +44,16 @@ const server = createServer(async (req,res) => {
       // Allow only fixed synthetic addresses. No mail transport is loaded.
       assert([address,'unknown@example.invalid'].includes(email))
       const token = sql("SELECT ci_optout.request_email(" + ws + ",'" + email + "');")
-      if (token) inbox.push(origin + '/#' + token)
+      if (token) {
+        recipients.set(token, email)
+        inbox.push(origin + '/#' + token)
+      }
     },
     async confirm(token) {
       assert(/^[0-9a-f-]{36}$/.test(token))
-      return sql("SELECT ci_optout.confirm_email(" + ws + ",'after-rotation@example.invalid','" + token + "',true);") === 't'
+      const email = recipients.get(token)
+      if (!email) return false
+      return sql("SELECT ci_optout.confirm_email(" + ws + ",'" + email + "','" + token + "',true);") === 't'
     }
   })
   res.writeHead(result.status,Object.fromEntries(result.headers))
@@ -94,6 +100,14 @@ try {
   await submit()
   await heading('This link no longer works')
   blocked()
+  const proof = new URL(inbox[1]).hash.slice(1)
+  const post = (from, accepted) => fetch(origin+'/confirm', {
+    method:'POST',headers:{origin:from,'Content-Type':'application/json'},
+    body:JSON.stringify({token:proof,accepted,version:'email-rejoin-v1'})
+  })
+  assert.equal((await fetch(origin+'/confirm')).status,405)
+  assert.equal((await post('https://other.invalid',true)).status,403)
+  assert.equal((await post(origin,false)).status,400)
   await open(inbox[1])
   blocked()
   throttle = true
