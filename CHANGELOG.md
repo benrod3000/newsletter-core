@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 25, 2026
 
+- Fixed first-time Google and GitHub signup. The organization, workspace and owner are created together. Concurrent OAuth callbacks for one verified address reuse the same workspace.
+
 - Fixed the first redirect for Google and GitHub sign-in. Both now send the registered client ID under the name the provider expects.
 
 - Keep contacts without email permission during ordinary single and bulk deletion so CSV reimports cannot reset their consent.
