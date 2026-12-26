@@ -106,3 +106,96 @@ print("Explicit email-only reconsent and simultaneous confirmation checks passed
 # Disposable key rotation must also survive fresh database sessions.
 expect(sql(f"SELECT ci_optout.try_import({w},'after-rotation@example.invalid');"), "blocked")
 print("Vault rotation and historical marker checks passed")
+
+# Logical recovery drill. All keys and contacts are synthetic. Keep the two
+# exports in memory, never in build artifacts, arguments or failure messages.
+def restore_drill():
+    import secrets
+    docker = ["docker", "exec", "-i", sys.argv[1]]
+    target = "ci_restore_" + secrets.token_hex(6)
+
+    def run(db, query, admin=False, private=False):
+        role = "supabase_admin" if admin else "postgres"
+        result = subprocess.run(docker + ["psql", "-XqAt", "-U", role, "-d", db,
+                                "-v", "ON_ERROR_STOP=1"], input=query, text=True,
+                                capture_output=True, timeout=45)
+        if result.returncode:
+            raise RuntimeError("Private restore step failed" if private else result.stderr[:600])
+        return result.stdout.strip()
+
+    # Issue a challenge before the backup. Use both historical and active keys.
+    sql(f"""INSERT INTO ci_optout.blocks(workspace_id,fingerprint)
+      SELECT {w}, (ci_optout.tags({w},'restore-old@example.invalid'))[2];""")
+    challenge = sql(f"SELECT ci_optout.request_email({w},'restore-old@example.invalid');")
+    trigger = sql("SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname='ci_check_optout';")
+    snapshot = subprocess.run(docker + ["pg_dump", "-U", "postgres", "-d", "postgres",
+        "--schema=ci_optout", "--exclude-table-data=ci_optout.versions", "--no-owner"],
+        text=True, capture_output=True, check=True, timeout=45).stdout
+    # Only the two CI versions are exported. Never dump the Vault schema.
+    registry = sql("COPY (SELECT generation,checksum FROM ci_optout.versions ORDER BY generation) TO STDOUT;")
+    keys = run("postgres", """COPY (SELECT v.generation,d.decrypted_secret
+      FROM ci_optout.versions v JOIN vault.decrypted_secrets d ON d.id=v.vault_id
+      ORDER BY v.generation) TO STDOUT;""", private=True)
+    if len(keys.splitlines()) != 2 or len(registry.splitlines()) != 2:
+        raise RuntimeError("Incomplete CI key inventory")
+    run("postgres", f"CREATE DATABASE {target} OWNER postgres TEMPLATE template0;", admin=True)
+    try:
+        run(target, """CREATE SCHEMA IF NOT EXISTS extensions;
+          CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
+          CREATE EXTENSION IF NOT EXISTS supabase_vault CASCADE;
+          GRANT USAGE ON SCHEMA extensions,vault TO postgres;
+          GRANT SELECT ON vault.decrypted_secrets TO postgres;
+          GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA vault TO postgres;""", admin=True)
+        # Minimal destination for the actual subscriber trigger and confirmation.
+        run(target, """CREATE TABLE public.subscribers(
+          workspace_id uuid, email text, confirmed boolean, suppressed boolean,
+          consent_email_marketing boolean, consent_analytics_tracking boolean,
+          sms_consent boolean, consented_at timestamptz, consent_source text,
+          consent_version text, consent_text text, UNIQUE(workspace_id,email));
+          GRANT SELECT,INSERT ON public.subscribers TO service_role;""")
+        run(target, snapshot + "\n" + trigger + ";")
+        def unavailable():
+            run(target, f"""SET ROLE service_role;
+            DO $$ BEGIN
+              PERFORM ci_optout.try_import({w},'restore-old@example.invalid');
+              RAISE EXCEPTION 'Incomplete restore accepted a write';
+            EXCEPTION WHEN SQLSTATE 'Z0097' THEN NULL;
+            END $$;""")
+        unavailable()
+        # Load one key at a time. A missing historical generation must not
+        # silently disappear from the registry. Use fresh destination Vault IDs.
+        run(target, """CREATE TEMP TABLE expected(g integer, checksum bytea);
+COPY expected FROM STDIN;
+""" + registry + """
+\\.
+INSERT INTO ci_optout.versions SELECT g,gen_random_uuid(),checksum FROM expected;""")
+        unavailable()
+        def hydrate(rows):
+            run(target, """BEGIN;
+CREATE TEMP TABLE material(g integer, value text) ON COMMIT DROP;
+COPY material FROM STDIN;
+""" + rows + """
+\\.
+ALTER TABLE ci_optout.versions DISABLE TRIGGER keep_history;
+UPDATE ci_optout.versions v SET vault_id=vault.create_secret(m.value)
+ FROM material m WHERE m.g=v.generation;
+ALTER TABLE ci_optout.versions ENABLE TRIGGER keep_history;
+COMMIT;""", private=True)
+        hydrate(keys.splitlines()[1])
+        unavailable()
+        hydrate(keys.splitlines()[0])
+        def imported(address):
+            return run(target, f"SET ROLE service_role; SELECT ci_optout.try_import({w},'{address}');")
+        expect(imported("RESTORE-OLD@example.invalid"), "blocked")
+        expect(imported("after-rotation@example.invalid"), "blocked")
+        expect(imported("allowed@example.invalid"), "inserted")
+        action = f"SET ROLE service_role; SELECT ci_optout.confirm_email({w},'restore-old@example.invalid','{challenge}',true);"
+        expect(run(target, action, private=True), "t")
+        expect(run(target, action, private=True), "f")
+        expect(imported("after-rotation@example.invalid"), "blocked")
+        print("Separate database restore passed: missing keys, historical and current blocks, one-use confirmation")
+    finally:
+        run("postgres", f"DROP DATABASE {target};", admin=True)
+
+
+restore_drill()
