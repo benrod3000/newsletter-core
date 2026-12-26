@@ -13,16 +13,62 @@ INSERT INTO public.campaign_events(workspace_id,subscriber_id,campaign_id,email,
 SELECT workspace_id,id,'f0000000-0000-4000-8000-000000000004',email,'click','https://example.invalid/private','{"private":true}'
 FROM public.subscribers WHERE id='f0000000-0000-4000-8000-000000000003';
 
+-- Disposable CI only. A fresh key per test database is unsuitable for production.
+CREATE SCHEMA ci_optout;
+REVOKE ALL ON SCHEMA ci_optout FROM PUBLIC, anon, authenticated;
+GRANT USAGE ON SCHEMA ci_optout TO service_role;
+CREATE TABLE ci_optout.secret AS SELECT extensions.gen_random_bytes(32) AS key_bytes;
+CREATE TABLE ci_optout.blocks (workspace_id uuid NOT NULL, fingerprint bytea NOT NULL,
+  PRIMARY KEY(workspace_id,fingerprint));
+GRANT INSERT, SELECT ON ci_optout.blocks TO service_role;
+
+CREATE FUNCTION ci_optout.tag(w uuid, address text) RETURNS bytea
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE k bytea;
+BEGIN
+  SELECT key_bytes INTO STRICT k FROM ci_optout.secret;
+  RETURN extensions.hmac(convert_to(w::text || ':' || lower(btrim(address)), 'UTF8'),k,'sha256');
+END $$;
+REVOKE ALL ON FUNCTION ci_optout.tag(uuid,text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION ci_optout.tag(uuid,text) TO service_role;
+
+-- AFTER the unique index wait so an import racing a deletion sees the committed marker.
+CREATE FUNCTION ci_optout.protect() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+BEGIN
+  IF NEW.email IS NOT NULL AND EXISTS (SELECT FROM ci_optout.blocks b
+    WHERE b.workspace_id=NEW.workspace_id AND b.fingerprint=ci_optout.tag(NEW.workspace_id,NEW.email))
+  THEN RAISE EXCEPTION 'previous unsubscribe' USING ERRCODE='Z0095'; END IF;
+  RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION ci_optout.protect() FROM PUBLIC, anon, authenticated;
+CREATE TRIGGER ci_check_optout AFTER INSERT OR UPDATE OF email,workspace_id,consent_email_marketing,suppressed
+  ON public.subscribers FOR EACH ROW EXECUTE FUNCTION ci_optout.protect();
+
+CREATE FUNCTION ci_optout.try_import(w uuid,address text) RETURNS text
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+  INSERT INTO public.subscribers(workspace_id,email,confirmed,consent_email_marketing,suppressed)
+    VALUES(w,address,true,true,false) ON CONFLICT(workspace_id,email) DO NOTHING;
+  RETURN CASE WHEN FOUND THEN 'inserted' ELSE 'existing' END;
+EXCEPTION WHEN SQLSTATE 'Z0095' THEN RETURN 'blocked';
+END $$;
+REVOKE ALL ON FUNCTION ci_optout.try_import(uuid,text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION ci_optout.try_import(uuid,text) TO service_role;
+
 CREATE FUNCTION public.test_erase_contact(w uuid,s uuid,actor text)
 RETURNS text LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE contact public.subscribers%ROWTYPE;
+  opted_out boolean;
 BEGIN
   SELECT * INTO contact FROM public.subscribers WHERE workspace_id=w AND id=s FOR UPDATE;
   IF NOT FOUND THEN RETURN 'missing'; END IF;
   -- Freeze the job and recipient together while checking the final outcome.
   PERFORM 1 FROM public.campaign_job_recipients r JOIN public.campaign_jobs j ON j.id=r.job_id
     WHERE r.subscriber_id=s ORDER BY j.id FOR UPDATE OF j,r;
-  IF contact.suppressed IS NOT FALSE OR contact.consent_email_marketing IS NOT TRUE
+  opted_out := contact.suppressed IS TRUE AND contact.consent_email_marketing IS FALSE
+    AND contact.suppressed_reason IS NOT DISTINCT FROM 'unsubscribe';
+  IF (NOT opted_out AND (contact.suppressed IS NOT FALSE OR contact.consent_email_marketing IS NOT TRUE))
      OR contact.email IS NULL OR btrim(contact.email)=''
      OR EXISTS (
        SELECT FROM public.widget_submissions f
@@ -70,6 +116,9 @@ BEGIN
     THEN RAISE EXCEPTION 'linked submissions remain'; END IF;
   UPDATE public.campaign_events SET email='deleted@redacted.local',url=NULL,metadata='{"gdpr_erased":true}'
     WHERE workspace_id=w AND subscriber_id=s;
+  IF opted_out THEN
+    INSERT INTO ci_optout.blocks VALUES(w,ci_optout.tag(w,contact.email));
+  END IF;
   DELETE FROM public.subscribers WHERE workspace_id=w AND id=s;
   IF NOT FOUND THEN RAISE EXCEPTION 'contact deletion failed'; END IF;
   INSERT INTO public.gdpr_audit_events(action,workspace_id,subscriber_id,admin_username,admin_role)
