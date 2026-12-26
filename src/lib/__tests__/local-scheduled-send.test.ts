@@ -42,6 +42,19 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i
     provider: "sendgrid", fallbackUsed: false, success: subscriberId === accepted,
     error: subscriberId === accepted ? undefined : { code: "FIXTURE", message: "Simulated result", retryable: subscriberId === uncertain },
   }));
+  const { POST: testEmail } = await import("../../../app/api/clients/[workspaceId]/campaigns/[id]/test/route");
+  const { GET: estimate } = await import("../../../app/api/clients/[workspaceId]/campaigns/[id]/audience-estimate/route");
+  const params = {params:Promise.resolve({workspaceId:ws,id})};
+  const headers = {Authorization:"Bearer " + createClientJWT(ws,user,owner,"owner"),"Content-Type":"application/json"};
+  const preview = await estimate(new NextRequest("http://localhost/audience-estimate",{headers}),params);
+  expect(preview.status).toBe(200);
+  expect(await preview.json()).toMatchObject({count:3,audience:"confirmed"});
+  const blocked = await testEmail(new NextRequest("http://localhost/test",{
+    method:"POST",headers,body:JSON.stringify({email:owner})
+  }),params);
+  expect(blocked.status).toBe(409);
+  expect(await blocked.json()).toEqual({error:expect.stringContaining("Sandbox is on")});
+  expect(send).not.toHaveBeenCalled();
   const secret = randomUUID();
   vi.stubEnv("CRON_SECRET", secret);
   const cron = () => new NextRequest("http://localhost/api/admin/campaigns/process",
