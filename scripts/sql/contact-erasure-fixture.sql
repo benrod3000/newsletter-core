@@ -137,7 +137,16 @@ BEGIN
          OR r.status NOT IN ('sent','failed')
          OR (j.status='failed' AND r.status='sent'))
      )
-     OR EXISTS (SELECT FROM public.campaign_events WHERE subscriber_id=s AND workspace_id IS DISTINCT FROM w)
+     -- An email match alone does not establish ownership of event history.
+     OR EXISTS (
+       SELECT FROM public.campaign_events e
+       LEFT JOIN public.campaigns c ON c.id=e.campaign_id
+       WHERE (e.subscriber_id=s AND (e.workspace_id IS DISTINCT FROM w
+         OR (e.campaign_id IS NOT NULL AND c.workspace_id IS DISTINCT FROM w)
+         OR lower(btrim(e.email)) IS DISTINCT FROM lower(btrim(contact.email))))
+       OR (e.workspace_id=w AND lower(btrim(e.email))=lower(btrim(contact.email))
+         AND e.subscriber_id IS DISTINCT FROM s)
+     )
   THEN RETURN 'review'; END IF;
   -- Preserve campaign_job_progress counts without retaining a shared contact key.
   UPDATE public.campaign_job_recipients SET subscriber_id=gen_random_uuid(), error=NULL
@@ -158,7 +167,16 @@ BEGIN
   IF EXISTS (SELECT FROM public.widget_submissions WHERE subscriber_id=s)
     THEN RAISE EXCEPTION 'linked submissions remain'; END IF;
   UPDATE public.campaign_events SET email='deleted@redacted.local',url=NULL,metadata='{"gdpr_erased":true}'
-    WHERE workspace_id=w AND subscriber_id=s;
+    WHERE workspace_id=w AND subscriber_id=s
+      AND lower(btrim(email))=lower(btrim(contact.email));
+  IF EXISTS (SELECT FROM public.campaign_events e
+       WHERE (e.subscriber_id=s AND (e.workspace_id IS DISTINCT FROM w
+               OR e.email IS DISTINCT FROM 'deleted@redacted.local' OR e.url IS NOT NULL
+               OR e.metadata::jsonb IS DISTINCT FROM '{"gdpr_erased":true}'::jsonb))
+          OR (e.workspace_id=w AND e.subscriber_id IS DISTINCT FROM s
+              AND lower(btrim(e.email))=lower(btrim(contact.email)))) THEN
+    RAISE EXCEPTION 'campaign history changed during erasure';
+  END IF;
   IF opted_out THEN
     INSERT INTO ci_optout.blocks VALUES(w,ci_optout.tag(w,contact.email));
   END IF;
