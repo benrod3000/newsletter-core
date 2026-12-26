@@ -40,6 +40,9 @@ test("a browser can confirm once on the callback site and recover after cookie l
   },async (req,res) => {
     try {
       const url = new URL(req.url,origin);
+      // Both sites must be local for Chromium's loopback access policy.
+      if (req.headers.host === "localhost:8443" && req.url === "/probe" && req.method === "GET")
+        return res.writeHead(200,{"Content-Type":"text/html"}).end("<p>Separate site</p>");
       if (url.origin !== origin || req.headers.host !== url.host) return res.writeHead(400).end();
       const path = url.pathname;
       const send = async response => {
@@ -156,7 +159,7 @@ test("a browser can confirm once on the callback site and recover after cookie l
     expect(await page.evaluate(() => document.cookie)).toBe("");
     expect(page.url()).not.toContain(proof.ticket);
     const other = await context.newPage();
-    await other.goto("https://frontend.test/");
+    await other.goto("https://localhost:8443/probe");
     await other.evaluate(async endpoint => {
       await fetch(endpoint,{method:"POST",mode:"no-cors",credentials:"include",body:"probe"});
     },origin+"/api/auth/oauth/wordpress/confirm");
