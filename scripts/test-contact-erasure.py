@@ -84,3 +84,13 @@ race(f"SELECT public.test_erase_contact({w},'{target}','fixture');", "deleted",
      f"SELECT ci_optout.try_import({w},'race@example.invalid');", "blocked")
 expect(sql(f"SELECT count(*) FROM public.subscribers WHERE workspace_id={w} AND email='race@example.invalid';"), "0")
 print("Concurrent reimport stayed blocked after erasure")
+# Repeat with the normalized unique index being evaluated by the CSV fixture.
+sql(f"""CREATE UNIQUE INDEX test_workspace_email_key ON public.subscribers
+  (workspace_id, lower(btrim(email))) WHERE nullif(btrim(email),'') IS NOT NULL;
+INSERT INTO public.subscribers(id,workspace_id,email,suppressed,suppressed_reason,consent_email_marketing)
+VALUES(gen_random_uuid(),{w},'second@example.invalid',true,'unsubscribe',false);""")
+target = sql(f"SELECT id FROM public.subscribers WHERE workspace_id={w} AND email='second@example.invalid';")
+race(f"SELECT public.test_erase_contact({w},'{target}','fixture');", "deleted",
+     f"SELECT ci_optout.try_import({w},'SECOND@example.invalid');", "blocked")
+expect(sql(f"SELECT count(*) FROM public.subscribers WHERE workspace_id={w} AND lower(email)='second@example.invalid';"), "0")
+print("Normalized index serialized case-variant reimport")
