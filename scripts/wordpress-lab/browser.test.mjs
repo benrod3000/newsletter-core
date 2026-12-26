@@ -127,8 +127,7 @@ test("a browser can confirm once on the callback site and recover after cookie l
         return route.fulfill({contentType:"application/javascript",body:"window.verified('fixture')"});
       if (url.origin === "https://provider.test")
         return route.fulfill({contentType:"text/html",body:'<a href="'+redirectUri+'?code=fixture&amp;state='+url.searchParams.get("state")+'">Return</a>'});
-      if (url.href === "https://frontend.test/")
-        return route.fulfill({contentType:"text/html",body:"<p>Separate site</p>"});
+      if (url.href === "https://localhost:8443/probe") return route.continue();
       return route.abort();
     });
     const click = label => page.getByText(label,{exact:true}).click();
@@ -159,11 +158,15 @@ test("a browser can confirm once on the callback site and recover after cookie l
     expect(await page.evaluate(() => document.cookie)).toBe("");
     expect(page.url()).not.toContain(proof.ticket);
     const other = await context.newPage();
-    await other.goto("https://localhost:8443/probe");
-    await other.evaluate(async endpoint => {
-      await fetch(endpoint,{method:"POST",mode:"no-cors",credentials:"include",body:"probe"});
-    },origin+"/api/auth/oauth/wordpress/confirm");
-    expect(seenCookie).toBe(false);
+    try {
+      await other.goto("https://localhost:8443/probe");
+      await other.evaluate(async endpoint => {
+        await fetch(endpoint,{method:"POST",mode:"no-cors",credentials:"include",body:"probe"});
+      },origin+"/api/auth/oauth/wordpress/confirm");
+      expect.soft(seenCookie).toBe(false);
+    } catch (error) {
+      expect.soft(error.message, "Cross-site probe must complete").toBe("");
+    }
     expect((await member()).length).toBe(0);
     const data = Promise.all(["analytics","activity"].map(name =>
       page.waitForResponse(response => new URL(response.url()).pathname.endsWith("/"+name),{timeout:15000})));
