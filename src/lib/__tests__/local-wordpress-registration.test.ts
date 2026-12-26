@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, test, vi } from "vitest";
+import { verifyClientJWT, verifyPendingTOTPJWT } from "../jwt";
 import { getSupabaseClient } from "../supabase";
 import { wordpressFlow } from "../wordpress-flow";
 import { confirmWordPressRegistration } from "../wordpress-registration";
@@ -43,7 +44,10 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("WordPress Connect registration
     const pair = cookie.split(";")[0];
     const finish = (header = pair, target = redirect, method = "GET") =>
       flow.finishCallback(new Request(target + "?" + query, {method,headers:{cookie:header}}));
-    return {browser,query,finish,pair};
+    const login = () => flow.finishCallback(new Request(redirect + "?" + query, {
+      headers:{cookie:pair}
+    }),"login");
+    return {browser,query,finish,pair,login};
   }
   try {
     const denied = await begin();
@@ -63,7 +67,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("WordPress Connect registration
     await expect(first.finish(first.pair, "https://other.invalid/api/auth/oauth/wordpress/callback")).rejects.toThrow();
     await expect(first.finish(first.pair, undefined, "POST")).rejects.toThrow();
     expect(exchanges).toBe(0);
-    const proof = await first.finish();
+    const proof = await first.login();
     await expect(first.finish()).rejects.toThrow();
     expect(exchanges).toBe(1);
     if (proof.step !== "confirm-signup") throw new Error("Expected explicit confirmation");
@@ -87,16 +91,31 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("WordPress Connect registration
     const linked = {membershipId:owners[0].id,workspaceId:workspace.id};
     expect(await (await begin()).finish()).toEqual({...linked,step:"continue-login"});
 
+    const returning = await begin();
+    const signed = await returning.login();
+    if (signed.step !== "signed-in") throw new Error("Expected linked member");
+    const claims = {userId:linked.membershipId,workspaceId:linked.workspaceId,email,role:"owner"};
+    expect(verifyClientJWT(signed.token)).toMatchObject({...claims,aud:"session"});
+    expect(verifyPendingTOTPJWT(signed.token)).toBeNull();
+    await expect(returning.login()).rejects.toThrow();
+
     profile.ID++;
-    expect(await (await begin()).finish()).toEqual({step:"sign-in-to-link"});
+    expect(await (await begin()).login()).toEqual({step:"sign-in-to-link"});
     profile.ID--;
     profile.email = "changed@example.invalid";
-    expect(await (await begin()).finish()).toEqual({step:"unavailable"});
+    expect(await (await begin()).login()).toEqual({step:"unavailable"});
     profile.email = email;
     await db.from("workspace_users").update({totp_enabled:true}).eq("id",linked.membershipId).throwOnError();
     expect(await (await begin()).finish()).toEqual({...linked,step:"require-totp"});
+    const challenge = await (await begin()).login();
+    if (challenge.step !== "totp-pending") throw new Error("Expected MFA challenge");
+    expect(challenge).not.toHaveProperty("token");
+    expect(verifyClientJWT(challenge.partialToken)).toBeNull();
+    const pending = verifyPendingTOTPJWT(challenge.partialToken);
+    expect(pending).toMatchObject({...claims,aud:"totp_pending"});
+    expect(pending!.exp - pending!.iat).toBe(300);
     await db.from("workspace_users").update({is_active:false}).eq("id",linked.membershipId).throwOnError();
-    expect(await (await begin()).finish()).toEqual({step:"unavailable"});
+    expect(await (await begin()).login()).toEqual({step:"unavailable"});
   } finally {
     vi.unstubAllGlobals();
   }
