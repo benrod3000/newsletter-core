@@ -34,6 +34,17 @@ jobs:
       - run: node --test scripts/wordpress-lab/storage.mjs
   browser:
     runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: local-test-only
+          POSTGRES_DB: placement_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d placement_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -43,7 +54,22 @@ jobs:
         with:
           node-version: 24
       - run: npm ci --ignore-scripts
-      - run: npm install --prefix scripts/wordpress-lab --no-save --ignore-scripts playwright@1.56.1
+      - run: npm install --prefix scripts/wordpress-lab --no-save --ignore-scripts playwright@1.56.1 pg@8.16.3
+      - run: node --test scripts/wordpress-lab/storage.mjs
+      - uses: actions/checkout@v4
+        with:
+          repository: benrod3000/newsletter
+          ref: 3bafb5bdc8f7898b40565ca7082714b2264a755d
+          path: wp-preview-frontend
+          persist-credentials: false
+      - name: Build the pinned Veloce frontend in preview mode
+        working-directory: wp-preview-frontend
+        env:
+          VITE_WORDPRESS_PREVIEW: 'true'
+          VITE_API_URL: https://backend.test
+        run: |
+          npm ci --ignore-scripts
+          npm run build
       - run: scripts/wordpress-lab/node_modules/.bin/playwright install --with-deps chromium
       - name: Rehearse browser cookies and signup without provider access
         run: |

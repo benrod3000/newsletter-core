@@ -114,3 +114,17 @@ test('WordPress and Google use the same canonical-address fence in both callback
   const after=(await pool.query('select (select count(*)::int from public.organizations) orgs, (select count(*)::int from public.clients) clients')).rows[0]
   assert.deepEqual(after,{orgs:before.orgs+2,clients:before.clients+2})
 })
+
+test('a timed-out workspace handoff cannot be redeemed even once',async()=>{
+  const entry={digest:'d'.repeat(64),handoff:'e'.repeat(64),subject:'88591',
+    email:'expired-handoff@example.invalid',name:'Expired handoff'}
+  assert.equal(await run('begin',entry),true)
+  assert.equal(await run('signup',entry),true)
+  const expired=await pool.query(
+    "update wordpress_private.signup_handoffs set expires=clock_timestamp()-interval '1 second' where digest=$1",
+    [entry.handoff])
+  assert.equal(expired.rowCount,1)
+  assert.equal(await run('redeem_signup',{digest:entry.handoff}),false)
+  assert.equal((await pool.query('select 1 from wordpress_private.signup_handoffs where digest=$1',[entry.handoff])).rowCount,0)
+  assert.equal((await run('lookup',entry)).role,'owner')
+})

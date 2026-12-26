@@ -6,7 +6,9 @@ import { chromium } from "playwright";
 import { wordpressFlow } from "../../src/lib/wordpress-flow";
 import { confirmAndContinue, exchangeSignup } from "../../src/lib/wordpress-registration";
 
-vi.mock("../../src/lib/jwt", () => ({createClientJWT:()=>"fixture-session"}));
+import pg from "pg";
+import { randomBytes } from "node:crypto";
+import { verifyClientJWT } from "../../src/lib/jwt";
 vi.mock("../../src/lib/totp", () => ({}));
 vi.mock("../../src/lib/email-sender", () => ({}));
 vi.mock("../../src/lib/demo", () => ({ isDemoAccount: () => false }));
@@ -18,29 +20,16 @@ vi.mock("../../src/lib/turnstile", () => ({ verifyTurnstileToken: async t => t =
 test("a browser can confirm once on the callback site and recover after cookie loss", async () => {
   const origin = "https://backend.test";
   const redirectUri = origin + "/api/auth/oauth/wordpress/callback";
-  const pending = new Set();
-  const handoffs = new Set();
-  let created = 0;
+  expect(process.env.GITHUB_ACTIONS).toBe("true");
+  vi.stubEnv("JWT_SECRET",randomBytes(32).toString("hex"));
+  const pool = new pg.Pool({host:"127.0.0.1",port:5432,user:"postgres",
+    password:"local-test-only",database:"placement_test"});
   let exchanges = 0;
-  const db = { async rpc(name, {op,payload}) {
+  const member = () => pool.query("select id,workspace_id,email from workspace_users where email=$1",["pilot@example.invalid"]);
+  const db = { async rpc(name,{op,payload}) {
     if (name !== "wordpress_identity_action") throw Error("Unexpected RPC");
-    const key = payload.digest;
-    if (op === "begin") return { data:pending.add(key).has(key) };
-    if (op === "consume") return { data:pending.delete(key) };
-    if (op === "lookup") return { data:false };
-    if (op === "signup") {
-      const accepted = pending.delete(key);
-      if (accepted) {
-        created++;
-        handoffs.add(payload.handoff);
-      }
-      return { data:accepted };
-    }
-    if (op === "redeem_signup") return {data:handoffs.delete(key) && {
-      id:"test-member",workspace_id:"test-workspace",email:"pilot@example.invalid",
-      role:"owner",is_active:true,totp_enabled:false
-    }};
-    throw Error("Unexpected operation");
+    const result = await pool.query("select public.wordpress_identity_action($1,$2) result",[op,payload]);
+    return {data:result.rows[0].result};
   }};
   const flow = wordpressFlow(db,{clientId:"123",secret:"fixture",redirectUri});
   const browser = await chromium.launch();
@@ -51,7 +40,7 @@ test("a browser can confirm once on the callback site and recover after cookie l
         return Response.json({access_token:"fixture",scope:"auth"});
       }
       if (url === "https://public-api.wordpress.com/rest/v1.1/me")
-        return Response.json({ID:42,email:"pilot@example.invalid",verified:true,email_verified:true});
+        return Response.json({ID:88592,email:"pilot@example.invalid",verified:true,email_verified:true});
       throw Error("Unexpected network request");
     });
     const context = await browser.newContext({serviceWorkers:"block"});
@@ -100,23 +89,17 @@ test("a browser can confirm once on the callback site and recover after cookie l
         }),origin,flow);
         return route.fulfill({status:result.status,headers:Object.fromEntries(result.headers),body:await result.text()});
       }
-      if (url.href === origin + "/oauth/wordpress/continue") {
-        // Stand-in for the frontend auth store. Only the browser supplies the cookies.
-        return html(`<script>
-          fetch("/api/auth/oauth/wordpress/exchange",{method:"POST",headers:{"Content-Type":"application/json"}})
-            .then(r=>r.json()).then(data=>{
-              if(data.step==="signed-in" && data.token==="fixture-session" && data.workspaceId==="test-workspace")
-                location.replace("/dashboard");
-            });
-        </script>`);
-      }
+      if (url.origin === origin && ["/oauth/wordpress/continue","/dashboard"].includes(url.pathname))
+        return route.fulfill({path:"wp-preview-frontend/dist/index.html",contentType:"text/html"});
+      if (url.origin === origin && /^\/assets\/[A-Za-z0-9._-]+$/.test(url.pathname))
+        return route.fulfill({path:"wp-preview-frontend/dist"+url.pathname});
       if (url.href === origin + "/api/auth/oauth/wordpress/exchange") {
         const result = await exchangeSignup(new Request(url,{method:request.method(),headers}),origin,flow);
         return route.fulfill({status:result.status,json:await result.json()});
       }
-      if (url.href === origin + "/dashboard") {
-        return html("<h1>Dashboard</h1>");
-      }
+      // Only the dashboard shell is in scope. No requests reach live services.
+      if (url.origin === origin && url.pathname.startsWith("/api/"))
+        return route.fulfill({status:503,json:{error:{message:"Offline rehearsal"}}});
       return route.abort();
     });
     const click = label => page.getByText(label,{exact:true}).click();
@@ -143,7 +126,7 @@ test("a browser can confirm once on the callback site and recover after cookie l
     await page.evaluate(() => window.verified("fixture"));
     expect(proof.step).toBe("confirm-signup");
     expect(exchanges).toBe(1);
-    expect(created).toBe(0);
+    expect((await member()).rowCount).toBe(0);
     expect(await page.evaluate(() => document.cookie)).toBe("");
     expect(page.url()).not.toContain(proof.ticket);
     const other = await context.newPage();
@@ -152,12 +135,17 @@ test("a browser can confirm once on the callback site and recover after cookie l
       await fetch(endpoint,{method:"POST",mode:"no-cors",credentials:"include",body:"probe"});
     },origin+"/api/auth/oauth/wordpress/confirm");
     expect(seenCookie).toBe(false);
-    expect(created).toBe(0);
+    expect((await member()).rowCount).toBe(0);
     await button.click();
-    await page.getByRole("heading",{name:"Dashboard"}).waitFor();
+    await page.locator("#dashboard-main").waitFor({timeout:12000});
     expect(page.url()).toBe(origin+"/dashboard");
     expect(exchanges).toBe(1);
-    expect(handoffs.size).toBe(0);
+    const owner = (await member()).rows[0];
+    const state = await page.evaluate(() => JSON.parse(localStorage.getItem("auth-storage")).state);
+    expect(verifyClientJWT(state.token)).toMatchObject({userId:owner.id,workspaceId:owner.workspace_id,
+      email:owner.email,role:"owner",aud:"session"});
+    expect(state.workspaceId).toBe(owner.workspace_id);
+    expect((await pool.query("select count(*)::int n from wordpress_private.signup_handoffs where subject='88592'")).rows[0].n).toBe(0);
     expect(seenCookie).toBe(true);
     expect(attempts).toBe(1);
     expect(JSON.parse(submitted)).toMatchObject({name:"Pilot",confirmed:true});
@@ -170,9 +158,11 @@ test("a browser can confirm once on the callback site and recover after cookie l
     await page.goto(callback);
     await page.getByText("Restart").waitFor();
     expect(exchanges).toBe(1);
-    expect(created).toBe(1);
+    expect((await member()).rowCount).toBe(1);
   } finally {
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+    await pool.end();
     await browser.close();
   }
 },30000);
