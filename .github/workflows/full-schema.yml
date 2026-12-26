@@ -26,7 +26,7 @@ jobs:
         run: |
           docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
           BEGIN READ ONLY;
-          DO $
+          DO $access_check$
           DECLARE
             routine regprocedure;
           BEGIN
@@ -40,7 +40,7 @@ jobs:
                 OR (SELECT prosecdef FROM pg_proc WHERE oid=routine)
               THEN RAISE EXCEPTION 'Unexpected OAuth permissions for %', routine; END IF;
             END LOOP;
-          END $;
+          END $access_check$;
           ROLLBACK;
           SQL
       - name: Verify auto-clean audit constraint without retaining data
