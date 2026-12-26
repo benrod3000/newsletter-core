@@ -22,6 +22,27 @@ jobs:
       - name: Audit local database security invariants
         run: |
           docker exec "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 -c "SELECT * FROM public.security_invariants();" -c "DO \$\$ BEGIN IF EXISTS (SELECT 1 FROM public.security_invariants()) THEN RAISE EXCEPTION 'Security invariants failed'; END IF; END \$\$;"
+      - name: Check OAuth function access on disposable Supabase
+        run: |
+          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          BEGIN READ ONLY;
+          DO $
+          DECLARE
+            routine regprocedure;
+          BEGIN
+            FOREACH routine IN ARRAY ARRAY[
+              'public.resolve_verified_oauth_member(text,text)'::regprocedure,
+              'public.resolve_existing_verified_oauth_member(text)'::regprocedure
+            ] LOOP
+              IF has_function_privilege('anon',routine,'EXECUTE')
+                OR has_function_privilege('authenticated',routine,'EXECUTE')
+                OR NOT has_function_privilege('service_role',routine,'EXECUTE')
+                OR (SELECT prosecdef FROM pg_proc WHERE oid=routine)
+              THEN RAISE EXCEPTION 'Unexpected OAuth permissions for %', routine; END IF;
+            END LOOP;
+          END $;
+          ROLLBACK;
+          SQL
       - name: Verify auto-clean audit constraint without retaining data
         run: |
           docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
