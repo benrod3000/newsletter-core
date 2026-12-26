@@ -94,6 +94,20 @@ export function wordpressFlow(db:SupabaseClient<Database>,client:Client) {
   return {
     clearCookie:cookie+"="+flags+"0",
     begin:()=>begin(),
+    // Internal only. The result can contain a signup ticket or an MFA decision.
+    // Never serialize it into a redirect or treat it as a session.
+    async finishCallback(request:Request) {
+      const url = new URL(request.url);
+      const cookies = (request.headers.get("cookie") ?? "").split(";")
+        .map(part => part.trim()).filter(part => part.startsWith(cookie + "="));
+      const browser = cookies[0]?.slice(cookie.length + 1);
+      if (request.method !== "GET" || url.origin + url.pathname !== client.redirectUri ||
+          url.username || url.password || url.hash || cookies.length !== 1 ||
+          !browser || !/^[a-f0-9]{64}$/.test(browser)) {
+        throw new Error("Invalid sign-in attempt");
+      }
+      return finish(url.searchParams, browser);
+    },
     finish:(params:URLSearchParams,browser:string)=>finish(params,browser),
     // Internal only. A future HTTP handler must require same-origin POST,
     // Turnstile and signup rate limits. Never put the ticket in a URL.
