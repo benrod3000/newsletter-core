@@ -8,7 +8,7 @@ DECLARE token uuid := gen_random_uuid();
 BEGIN
   UPDATE ci_optout.blocks SET challenge=extensions.digest(token::text,'sha256'),
     expires_at=clock_timestamp()+interval '15 minutes'
-    WHERE workspace_id=w AND fingerprint=ci_optout.tag(w,address);
+    WHERE workspace_id=w AND fingerprint=ANY(ci_optout.tags(w,address));
   IF FOUND THEN RETURN token; END IF;
   RETURN NULL;
 END $$;
@@ -19,7 +19,7 @@ RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS 
 DECLARE normalized text := lower(btrim(address));
 BEGIN
   IF accepted IS NOT TRUE OR token IS NULL THEN RETURN false; END IF;
-  DELETE FROM ci_optout.blocks WHERE workspace_id=w AND fingerprint=ci_optout.tag(w,normalized)
+  DELETE FROM ci_optout.blocks WHERE workspace_id=w AND fingerprint=ANY(ci_optout.tags(w,normalized))
     AND challenge=extensions.digest(token::text,'sha256') AND expires_at>clock_timestamp();
   IF NOT FOUND THEN RETURN false; END IF;
   INSERT INTO public.subscribers(workspace_id,email,confirmed,suppressed,consent_email_marketing,
@@ -74,4 +74,43 @@ BEGIN
       AND sms_consent IS FALSE AND consented_at IS NOT NULL AND consent_version='email-rejoin-v1'
       AND consent_source='email_reconfirmation' AND consent_text IS NOT NULL)
     THEN RAISE EXCEPTION 'incorrect permission scope or token replay'; END IF;
+END $$;
+
+-- Rotate while a real fixture challenge is outstanding. The older key remains
+-- necessary for other deleted addresses, even after this challenge completes.
+DO $$
+DECLARE
+  w uuid := 'f0000000-0000-4000-8000-000000000002';
+  old_addr text := 'prior-key@example.invalid';
+  new_addr text := 'after-rotation@example.invalid';
+  original bytea := ci_optout.tag(w,old_addr);
+  proof uuid;
+BEGIN
+  INSERT INTO ci_optout.blocks(workspace_id,fingerprint) VALUES(w,original);
+  proof := ci_optout.request_email(w,old_addr);
+  PERFORM ci_optout.rotate_for_test(2);
+  IF ci_optout.tag(w,old_addr)=original THEN RAISE EXCEPTION 'active key unchanged'; END IF;
+  INSERT INTO ci_optout.blocks(workspace_id,fingerprint) VALUES(w,ci_optout.tag(w,new_addr));
+  IF ci_optout.try_import(w,old_addr)<>'blocked' OR ci_optout.try_import(w,new_addr)<>'blocked'
+    THEN RAISE EXCEPTION 'rotation lost a marker'; END IF;
+  BEGIN
+    DELETE FROM vault.secrets WHERE id=(SELECT vault_id FROM ci_optout.versions WHERE generation=1);
+    PERFORM ci_optout.try_import(w,old_addr);
+    RAISE EXCEPTION 'missing historical key allowed import';
+  EXCEPTION WHEN SQLSTATE 'Z0097' THEN NULL;
+  END;
+  BEGIN
+    DELETE FROM ci_optout.versions WHERE generation=1;
+    RAISE EXCEPTION 'historical key registry entry removed';
+  EXCEPTION WHEN SQLSTATE 'Z0098' THEN NULL;
+  END;
+  BEGIN
+    PERFORM vault.update_secret((SELECT vault_id FROM ci_optout.versions WHERE generation=2),
+      encode(extensions.gen_random_bytes(32),'hex'));
+    PERFORM ci_optout.try_import(w,new_addr);
+    RAISE EXCEPTION 'unexpected key allowed import';
+  EXCEPTION WHEN SQLSTATE 'Z0097' THEN NULL;
+  END;
+  IF NOT ci_optout.confirm_email(w,old_addr,proof,true) THEN RAISE EXCEPTION 'old challenge lost'; END IF;
+  IF ci_optout.try_import(w,new_addr)<>'blocked' THEN RAISE EXCEPTION 'unrelated marker lost'; END IF;
 END $$;

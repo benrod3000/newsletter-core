@@ -13,21 +13,61 @@ INSERT INTO public.campaign_events(workspace_id,subscriber_id,campaign_id,email,
 SELECT workspace_id,id,'f0000000-0000-4000-8000-000000000004',email,'click','https://example.invalid/private','{"private":true}'
 FROM public.subscribers WHERE id='f0000000-0000-4000-8000-000000000003';
 
--- Disposable CI only. A fresh key per test database is unsuitable for production.
+-- Test database only. Never generate a replacement at runtime.
 CREATE SCHEMA ci_optout;
 REVOKE ALL ON SCHEMA ci_optout FROM PUBLIC, anon, authenticated;
 GRANT USAGE ON SCHEMA ci_optout TO service_role;
-CREATE TABLE ci_optout.secret AS SELECT extensions.gen_random_bytes(32) AS key_bytes;
+CREATE TABLE ci_optout.versions (
+  generation integer PRIMARY KEY, vault_id uuid NOT NULL UNIQUE, checksum bytea NOT NULL UNIQUE
+);
+CREATE FUNCTION ci_optout.rotate_for_test(g integer) RETURNS void
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+DECLARE material bytea := extensions.gen_random_bytes(32);
+BEGIN
+  INSERT INTO ci_optout.versions VALUES
+    (g, vault.create_secret(encode(material,'hex')), extensions.digest(material,'sha256'));
+END $$;
+REVOKE ALL ON FUNCTION ci_optout.rotate_for_test(integer) FROM PUBLIC,anon,authenticated,service_role;
+-- A missing registry row silently defeats lookup even if its Vault secret exists.
+CREATE FUNCTION ci_optout.keep_versions() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+  RAISE EXCEPTION 'Opt-out key history is append-only' USING ERRCODE='Z0098';
+END $$;
+REVOKE ALL ON FUNCTION ci_optout.keep_versions() FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER keep_history BEFORE DELETE OR UPDATE OR TRUNCATE ON ci_optout.versions
+  FOR EACH STATEMENT EXECUTE FUNCTION ci_optout.keep_versions();
+SELECT ci_optout.rotate_for_test(1);
+
+CREATE FUNCTION ci_optout.tags(w uuid,address text) RETURNS bytea[]
+LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE item record; k bytea; results bytea[] := '{}';
+BEGIN
+  FOR item IN SELECT v.checksum,d.decrypted_secret FROM ci_optout.versions v
+    LEFT JOIN vault.decrypted_secrets d ON d.id=v.vault_id ORDER BY v.generation DESC
+  LOOP
+    IF item.decrypted_secret IS NULL OR item.decrypted_secret !~ '^[0-9a-f]{64}$' THEN
+      RAISE EXCEPTION 'Opt-out key unavailable' USING ERRCODE='Z0097';
+    END IF;
+    k := decode(item.decrypted_secret,'hex');
+    IF extensions.digest(k,'sha256') IS DISTINCT FROM item.checksum THEN
+      RAISE EXCEPTION 'Unexpected opt-out key' USING ERRCODE='Z0097';
+    END IF;
+    results := array_append(results,extensions.hmac(convert_to(w::text || ':' || lower(btrim(address)), 'UTF8'),k,'sha256'));
+  END LOOP;
+  IF cardinality(results)=0 THEN RAISE EXCEPTION 'No opt-out keys' USING ERRCODE='Z0097'; END IF;
+  RETURN results;
+END $$;
+REVOKE ALL ON FUNCTION ci_optout.tags(uuid,text) FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION ci_optout.tags(uuid,text) TO service_role;
 CREATE TABLE ci_optout.blocks (workspace_id uuid NOT NULL, fingerprint bytea NOT NULL,
   PRIMARY KEY(workspace_id,fingerprint));
 GRANT INSERT, SELECT ON ci_optout.blocks TO service_role;
 
 CREATE FUNCTION ci_optout.tag(w uuid, address text) RETURNS bytea
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
-DECLARE k bytea;
 BEGIN
-  SELECT key_bytes INTO STRICT k FROM ci_optout.secret;
-  RETURN extensions.hmac(convert_to(w::text || ':' || lower(btrim(address)), 'UTF8'),k,'sha256');
+  RETURN (ci_optout.tags(w,address))[1];
 END $$;
 REVOKE ALL ON FUNCTION ci_optout.tag(uuid,text) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION ci_optout.tag(uuid,text) TO service_role;
@@ -35,9 +75,12 @@ GRANT EXECUTE ON FUNCTION ci_optout.tag(uuid,text) TO service_role;
 -- AFTER the unique index wait so an import racing a deletion sees the committed marker.
 CREATE FUNCTION ci_optout.protect() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $$
+DECLARE candidates bytea[];
 BEGIN
-  IF NEW.email IS NOT NULL AND EXISTS (SELECT FROM ci_optout.blocks b
-    WHERE b.workspace_id=NEW.workspace_id AND b.fingerprint=ci_optout.tag(NEW.workspace_id,NEW.email))
+  IF NEW.email IS NULL THEN RETURN NEW; END IF;
+  candidates := ci_optout.tags(NEW.workspace_id,NEW.email);
+  IF EXISTS (SELECT FROM ci_optout.blocks b
+    WHERE b.workspace_id=NEW.workspace_id AND b.fingerprint=ANY(candidates))
   THEN RAISE EXCEPTION 'previous unsubscribe' USING ERRCODE='Z0095'; END IF;
   RETURN NEW;
 END $$;
@@ -163,4 +206,3 @@ AS $function$
   )
   SELECT COALESCE(count(*), 0)::INTEGER FROM inserted;
 $function$;
-
