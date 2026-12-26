@@ -202,3 +202,19 @@ COMMIT;""", private=True)
 
 
 restore_drill()
+
+# Exercise the same temporary database with the pinned frontend screens.
+def browser_rejoin():
+    import shutil
+    import tempfile
+    chrome = shutil.which("google-chrome")
+    if not chrome:
+        raise RuntimeError("Chrome missing from CI runner")
+    with tempfile.TemporaryDirectory() as deps:
+        subprocess.run(["npm", "install", "--prefix", deps, "--no-audit", "--no-fund",
+                        "--ignore-scripts", "playwright-core@1.56.0"], check=True, timeout=45)
+        subprocess.run(["node", "scripts/rejoin/check.mjs", sys.argv[1], deps],
+                       env=dict(os.environ, CHROME_BIN=chrome), check=True, timeout=55)
+
+
+browser_rejoin()
