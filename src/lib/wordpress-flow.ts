@@ -3,7 +3,7 @@ import { wordpressIdentity,wordpressNextStep } from "./wordpress-identity";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "./database.types";
 
-import { extractJWTFromHeader, verifyClientJWT, verifyPassword } from "./jwt";
+import { createClientJWT, extractJWTFromHeader, verifyClientJWT, verifyPassword } from "./jwt";
 import { verifyTOTP } from "./totp";
 import { rateLimit } from "./rate-limit";
 import { sendTransactionalEmail } from "./email-sender";
@@ -68,7 +68,7 @@ export function wordpressFlow(db:SupabaseClient<Database>,client:Client) {
     if(await run("begin",{digest:digest(state,browser,actor)})!==true) throw new Error("Cannot begin sign-in");
     return {url,cookie:cookie+"="+browser+flags+"600"};
   }
-  async function finish(params:URLSearchParams,browser:string,actor?:Member) {
+  async function finish(params:URLSearchParams,browser:string,actor?:Member,issueLogin=false) {
     if(!/^[a-f0-9]{64}$/.test(browser)) throw new Error("Invalid sign-in attempt");
     const identity=await provider.finish(params,async state=>
       await run("consume",{digest:digest(state,browser,actor)})===true);
@@ -89,14 +89,29 @@ export function wordpressFlow(db:SupabaseClient<Database>,client:Client) {
       typeof row.is_active!=="boolean" || typeof row.totp_enabled!=="boolean") return {step:"unavailable" as const};
     const membership={id:row.id,workspace_id:row.workspace_id,role:row.role,
       is_active:row.is_active,totp_enabled:row.totp_enabled};
-    return wordpressNextStep(identity,{bySubject:async()=>[membership],emailInUse:async()=>true});
+    const decision = await wordpressNextStep(identity,{bySubject:async()=>[membership],emailInUse:async()=>true});
+    // Sign only the already linked membership from this callback's database snapshot.
+    // Never provision by email or mint login credentials on the linking path.
+    if (decision.step !== "require-totp" && decision.step !== "continue-login")
+      return {step:"unavailable" as const};
+    if (!issueLogin) return decision;
+    const role = membership.role;
+    if (isDemoAccount(email) || (role !== "owner" && role !== "editor" && role !== "viewer"))
+      return {step:"unavailable" as const};
+    const address = email.trim().toLowerCase();
+    if (decision.step === "require-totp") {
+      return {step:"totp-pending" as const,partialToken:createClientJWT(
+        membership.workspace_id,membership.id,address,role,300,"totp_pending")};
+    }
+    return {step:"signed-in" as const,token:createClientJWT(
+      membership.workspace_id,membership.id,address,role)};
   }
   return {
     clearCookie:cookie+"="+flags+"0",
     begin:()=>begin(),
-    // Internal only. The result can contain a signup ticket or an MFA decision.
-    // Never serialize it into a redirect or treat it as a session.
-    async finishCallback(request:Request) {
+    // Server only. Never log the result or include it in a redirect.
+    // Rehearsals default to decisions without issuing credentials.
+    async finishCallback(request:Request, mode:"decision"|"login"="decision") {
       const url = new URL(request.url);
       const cookies = (request.headers.get("cookie") ?? "").split(";")
         .map(part => part.trim()).filter(part => part.startsWith(cookie + "="));
@@ -106,7 +121,7 @@ export function wordpressFlow(db:SupabaseClient<Database>,client:Client) {
           !browser || !/^[a-f0-9]{64}$/.test(browser)) {
         throw new Error("Invalid sign-in attempt");
       }
-      return finish(url.searchParams, browser);
+      return finish(url.searchParams, browser, undefined, mode === "login");
     },
     finish:(params:URLSearchParams,browser:string)=>finish(params,browser),
     // Internal only. A future HTTP handler must require same-origin POST,
