@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 26, 2026
 
+- GitHub is now an existing-account sign-in option, not a way to register a new workspace. Apply the additive existing-member RPC before deploying the backend. Google and email signup remain available; WordPress account registration is a separate, gated change.
+
 - I checked a live broadcast in Gmail. The footer worked, but the one-click unsubscribe headers were missing. Veloce now passes both headers to Resend. Download emails also use the one-click endpoint while keeping the confirmation page for anyone who clicks the footer. I checked again after the fix. Gmail received both headers, and the domain’s DKIM signature covered both. I unsubscribed through the footer and verified the test list had zero eligible recipients.
 
 ## December 25, 2026
