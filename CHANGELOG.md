@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 25, 2026
 
+- Fixed the first redirect for Google and GitHub sign-in. Both now send the registered client ID under the name the provider expects.
+
 - Keep contacts without email permission during ordinary single and bulk deletion so CSV reimports cannot reset their consent.
 
 - Skip the provider check when sandbox status is missing. The test email endpoint already blocks this case.
