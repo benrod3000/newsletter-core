@@ -1537,6 +1537,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      wordpress_identity_action: {
+        Args: { op: string; payload: Json }
+        Returns: Json
+      }
       form_link_counts: {
         Args: { p_workspace: string; p_start: string | null; p_end: string }
         Returns: Json
