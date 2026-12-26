@@ -33,7 +33,7 @@ jobs:
       - run: npm install --prefix scripts/wordpress-lab --no-save --ignore-scripts pg@8.16.3
       - run: node --test scripts/wordpress-lab/storage.mjs
   browser:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
