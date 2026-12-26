@@ -77,3 +77,10 @@ expect(sql(f"SELECT count(*) FROM public.campaign_job_recipients WHERE job_id={j
 expect(sql(f"SELECT count(*) FROM public.subscribers WHERE id={s};"), "0")
 expect(sql(f"SELECT count(*) FROM public.gdpr_audit_events WHERE subscriber_id={s} AND action='delete';"), "1")
 print("Both enqueue and erasure lock orders passed")
+sql(f"""INSERT INTO public.subscribers(id,workspace_id,email,suppressed,suppressed_reason,consent_email_marketing)
+VALUES(gen_random_uuid(),{w},'race@example.invalid',true,'unsubscribe',false);""")
+target = sql(f"SELECT id FROM public.subscribers WHERE workspace_id={w} AND email='race@example.invalid';")
+race(f"SELECT public.test_erase_contact({w},'{target}','fixture');", "deleted",
+     f"SELECT ci_optout.try_import({w},'race@example.invalid');", "blocked")
+expect(sql(f"SELECT count(*) FROM public.subscribers WHERE workspace_id={w} AND email='race@example.invalid';"), "0")
+print("Concurrent reimport stayed blocked after erasure")
