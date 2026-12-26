@@ -100,8 +100,13 @@ BEGIN
   EXCEPTION WHEN SQLSTATE 'Z0097' THEN NULL;
   END;
   BEGIN
-    UPDATE ci_optout.versions SET vault_id=vault.create_secret(encode(extensions.gen_random_bytes(32),'hex'))
-      WHERE generation=2;
+    DELETE FROM ci_optout.versions WHERE generation=1;
+    RAISE EXCEPTION 'historical key registry entry removed';
+  EXCEPTION WHEN SQLSTATE 'Z0098' THEN NULL;
+  END;
+  BEGIN
+    PERFORM vault.update_secret((SELECT vault_id FROM ci_optout.versions WHERE generation=2),
+      encode(extensions.gen_random_bytes(32),'hex'));
     PERFORM ci_optout.try_import(w,new_addr);
     RAISE EXCEPTION 'unexpected key allowed import';
   EXCEPTION WHEN SQLSTATE 'Z0097' THEN NULL;
