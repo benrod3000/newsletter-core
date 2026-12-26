@@ -75,6 +75,35 @@ BEGIN
   THEN RAISE EXCEPTION 'expected only the distinct plus address'; END IF;
   DELETE FROM public.campaign_jobs WHERE id=j;
   UPDATE public.subscribers SET email='ci-webhook@example.invalid' WHERE id=s;
+  -- Exercise marker rollback and workspace isolation, then restore the existing fixture.
+  BEGIN
+    BEGIN
+      PERFORM public.test_erase_contact(w,s,NULL);
+      RAISE EXCEPTION 'audit failure expected';
+    EXCEPTION WHEN not_null_violation THEN
+      GET STACKED DIAGNOSTICS failed_column = COLUMN_NAME;
+      IF failed_column IS DISTINCT FROM 'admin_username' THEN RAISE; END IF;
+    END;
+    IF EXISTS (SELECT FROM ci_optout.blocks) OR NOT EXISTS (SELECT FROM public.subscribers WHERE id=s AND suppressed)
+      THEN RAISE EXCEPTION 'opt-out rollback failed'; END IF;
+    IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'deleted'
+      THEN RAISE EXCEPTION 'explicit unsubscribe erasure failed'; END IF;
+    IF EXISTS (SELECT FROM public.subscribers WHERE id=s)
+       OR (SELECT count(*) FROM ci_optout.blocks WHERE workspace_id=w AND octet_length(fingerprint)=32) <> 1
+       OR ci_optout.try_import(w,'CI-Webhook@Example.invalid') <> 'blocked'
+       OR ci_optout.try_import(w,'ci-webhook@example.invalid') <> 'blocked'
+       OR ci_optout.try_import(w,'ci-webhook+different@example.invalid') <> 'inserted'
+       OR ci_optout.tag(w,'ci-webhook@example.invalid')=ci_optout.tag('f0000000-0000-4000-8000-000000000009','ci-webhook@example.invalid')
+      THEN RAISE EXCEPTION 'opt-out scope mismatch'; END IF;
+    BEGIN
+      UPDATE public.subscribers SET email='ci-webhook@example.invalid'
+        WHERE workspace_id=w AND email='ci-webhook+different@example.invalid';
+      RAISE EXCEPTION 'address change bypassed unsubscribe';
+    EXCEPTION WHEN SQLSTATE 'Z0095' THEN NULL;
+    END;
+    RAISE SQLSTATE 'Z0096' USING MESSAGE='restore fixtures';
+  EXCEPTION WHEN SQLSTATE 'Z0096' THEN NULL;
+  END;
   -- Reset only this synthetic fixture for the rollback assertions.
   UPDATE public.subscribers SET suppressed=false, suppressed_reason=NULL, consent_email_marketing=true WHERE id=s;
   INSERT INTO public.campaign_jobs(id,campaign_id,workspace_id,total,status)
