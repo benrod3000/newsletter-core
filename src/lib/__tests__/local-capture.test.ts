@@ -201,3 +201,75 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("CSV import and filtered export
     vi.unstubAllEnvs();
   }
 }, 30000);
+
+
+test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("verified OAuth callbacks share one new organization and honor account restrictions", async () => {
+  expect(process.env.GITHUB_ACTIONS).toBe("true");
+  const base = process.env.SUPABASE_URL!;
+  expect(base).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
+  const db = getSupabaseClient();
+  const { GET: google } = await import("../../../app/api/auth/oauth/google/callback/route");
+  const { GET: github } = await import("../../../app/api/auth/oauth/github/callback/route");
+  const name = "Member" + randomUUID().slice(0,8);
+  const email = name.toLowerCase() + "@example.invalid";
+  const original = globalThis.fetch;
+  const calls: string[] = [];
+  const providers = new Map<string, unknown>([
+    ["https://oauth2.googleapis.com/token", {access_token:"fixture"}],
+    ["https://www.googleapis.com/oauth2/v2/userinfo", {email:email.toUpperCase(),verified_email:true,name}],
+    ["https://github.com/login/oauth/access_token", {access_token:"fixture"}],
+    ["https://api.github.com/user", {name,login:name}],
+    ["https://api.github.com/user/emails", [{email,verified:true,primary:true}]],
+  ]);
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (new URL(url).origin === base) return original(input, init);
+    if (!providers.has(url)) throw new Error("Unexpected provider call");
+    calls.push(url);
+    return Response.json(providers.get(url));
+  });
+  const request = (query: string) => new NextRequest("http://localhost/callback?" + query,
+    {headers:{cookie:"oauth_state=fixture"}});
+  async function login(route: typeof google) {
+    const response = await route(request("state=fixture&code=synthetic"));
+    const location = new URL(response.headers.get("location")!);
+    const fields = new URLSearchParams(location.hash.slice(1));
+    expect(location.pathname).toBe("/oauth/callback");
+    expect(fields.has("token")).toBe(true);
+    expect(fields.get("role")).toBe("owner");
+    expect(fields.get("email")).toBe(email);
+    return fields.get("workspaceId");
+  }
+  try {
+    for (const route of [google, github]) {
+      const cancelled = await route(request("state=fixture&error=access_denied"));
+      expect(cancelled.headers.get("location")).toMatch(/login\?oauth_error=access_denied$/);
+      const invalid = await route(request("state=wrong&code=synthetic"));
+      expect(invalid.headers.get("location")).toMatch(/login\?oauth_error=csrf$/);
+    }
+    expect(calls).toHaveLength(0);
+    const [first, second] = await Promise.all([login(google), login(github)]);
+    expect(first).toBeTruthy();
+    expect(second).toBe(first);
+    expect(await login(github)).toBe(first);
+    const { data: org } = await db.from("organizations").select("id").eq("name",name+"'s Workspace").single().throwOnError();
+    const { data: ws } = await db.from("clients").select("id").eq("org_id",org.id).single().throwOnError();
+    expect(ws.id).toBe(first);
+    const { data: owner } = await db.from("workspace_users").select("workspace_id,role").eq("email",email).single().throwOnError();
+    expect(owner).toEqual({workspace_id:first,role:"owner"});
+    await db.from("workspace_users").update({totp_enabled:true}).eq("email",email).throwOnError();
+    const challenge = await google(request("state=fixture&code=synthetic"));
+    const pending = new URLSearchParams(new URL(challenge.headers.get("location")!).hash.slice(1));
+    expect(pending.get("requires_totp")).toBe("true");
+    expect(pending.has("token")).toBe(false);
+    expect(pending.has("partial_token")).toBe(true);
+    const anon = process.env.SUPABASE_ANON_KEY!;
+    const forbidden = await original(base+"/rest/v1/rpc/resolve_verified_oauth_member", {
+      method:"POST", headers:{apikey:anon,Authorization:"Bearer "+anon,"Content-Type":"application/json"},
+      body:JSON.stringify({p_email:email,p_name:name}),
+    });
+    expect([401,403,404]).toContain(forbidden.status);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+}, 30000);
