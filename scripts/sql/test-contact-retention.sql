@@ -53,7 +53,8 @@ BEGIN
         THEN RAISE EXCEPTION 'audit failure lost submission'; END IF;
     END;
     IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'deleted'
-      OR EXISTS (SELECT FROM public.widget_submissions WHERE widget_id=form_id AND email='CI-Webhook@example.invalid')
+      THEN RAISE EXCEPTION 'matched submission blocked erasure'; END IF;
+    IF EXISTS (SELECT FROM public.widget_submissions WHERE widget_id=form_id AND email='CI-Webhook@example.invalid')
       OR NOT EXISTS (SELECT FROM public.widget_submissions WHERE widget_id=form_id AND email='other@example.invalid')
       OR EXISTS (SELECT FROM public.subscribers WHERE id=s)
       OR NOT EXISTS (SELECT FROM public.gdpr_audit_events WHERE subscriber_id=s AND action='delete' AND subscriber_email IS NULL)
