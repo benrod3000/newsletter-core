@@ -1,3 +1,4 @@
+import { createHash, randomBytes } from "node:crypto";
 import { getClientIp } from "./client-ip";
 import { rateLimit } from "./rate-limit";
 import { isDisposableEmail } from "./disposable-emails";
@@ -6,7 +7,7 @@ import type { wordpressFlow } from "./wordpress-flow";
 
 type Flow = Pick<ReturnType<typeof wordpressFlow>, "confirmSignup">;
 
-// Internal boundary only. Call with the configured frontend origin, never a
+// Internal boundary only. Call with the configured callback origin, never a
 // value derived from request headers. No public route or session issuance.
 export async function confirmWordPressRegistration(req:Request,origin:string,flow:Flow) {
   try {
@@ -30,5 +31,48 @@ export async function confirmWordPressRegistration(req:Request,origin:string,flo
     return await flow.confirmSignup(browser,{subject,email,ticket,name:name.trim(),confirmed:true});
   } catch {
     return false;
+  }
+}
+
+const exchangeCookie = "__Host-veloce-wp-exchange";
+const flags = "; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=";
+function handoffDigest(origin:string,browser:string,key:string) {
+  return createHash("sha256").update(JSON.stringify(["wp-exchange-v1",origin,browser,key])).digest("hex");
+}
+
+// Preview-only same-origin endpoints. Never accept a redirect target from the request.
+export async function confirmAndContinue(req:Request,origin:string,flow:Flow) {
+  const key = randomBytes(32).toString("hex");
+  const accepted = new URL(req.url).origin === origin && await confirmWordPressRegistration(req,origin,{
+    confirmSignup:(browser,input) => flow.confirmSignup(browser,input,handoffDigest(origin,browser,key))
+  });
+  const response = Response.json({accepted},{status:accepted ? 200 : 400,headers:{"Cache-Control":"no-store"}});
+  if (accepted) response.headers.set("Set-Cookie",exchangeCookie+"="+key+flags+"60");
+  return response;
+}
+
+export async function exchangeSignup(req:Request,origin:string,
+  flow:Pick<ReturnType<typeof wordpressFlow>,"redeemSignup"|"clearCookie">) {
+  const denied = () => Response.json({step:"unavailable"},{status:403,headers:{"Cache-Control":"no-store"}});
+  if (req.method !== "POST" || !origin.startsWith("https://") || new URL(req.url).origin !== origin ||
+      req.headers.get("origin") !== origin || req.headers.get("content-type") !== "application/json") return denied();
+  const pairs = (req.headers.get("cookie") ?? "").split(";").map(c=>c.trim());
+  function read(name:string) {
+    const found = pairs.filter(c=>c.startsWith(name+"="));
+    const value = found[0]?.slice(name.length+1);
+    return found.length===1 && value && /^[a-f0-9]{64}$/.test(value) ? value : null;
+  }
+  const browser = read("__Host-veloce-wp");
+  const key = read(exchangeCookie);
+  if (!browser || !key) return denied();
+  try {
+    const result = await flow.redeemSignup(handoffDigest(origin,browser,key));
+    if (result.step === "unavailable") return denied();
+    const response = Response.json(result,{headers:{"Cache-Control":"private, no-store"}});
+    response.headers.append("Set-Cookie",exchangeCookie+"="+flags+"0");
+    response.headers.append("Set-Cookie",flow.clearCookie);
+    return response;
+  } catch {
+    return denied();
   }
 }

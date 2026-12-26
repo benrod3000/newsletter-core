@@ -95,15 +95,18 @@ export function wordpressFlow(db:SupabaseClient<Database>,client:Client) {
     if (decision.step !== "require-totp" && decision.step !== "continue-login")
       return {step:"unavailable" as const};
     if (!issueLogin) return decision;
+    return issueCredentials(membership,email);
+  }
+  function issueCredentials(membership:{id:string;workspace_id:string;role:string;totp_enabled:boolean},email:string) {
     const role = membership.role;
     if (isDemoAccount(email) || (role !== "owner" && role !== "editor" && role !== "viewer"))
       return {step:"unavailable" as const};
     const address = email.trim().toLowerCase();
-    if (decision.step === "require-totp") {
+    if (membership.totp_enabled) {
       return {step:"totp-pending" as const,partialToken:createClientJWT(
         membership.workspace_id,membership.id,address,role,300,"totp_pending")};
     }
-    return {step:"signed-in" as const,token:createClientJWT(
+    return {step:"signed-in" as const,workspaceId:membership.workspace_id,email:address,role,token:createClientJWT(
       membership.workspace_id,membership.id,address,role)};
   }
   return {
@@ -126,14 +129,24 @@ export function wordpressFlow(db:SupabaseClient<Database>,client:Client) {
     finish:(params:URLSearchParams,browser:string)=>finish(params,browser),
     // Internal only. A future HTTP handler must require same-origin POST,
     // Turnstile and signup rate limits. Never put the ticket in a URL.
-    async confirmSignup(browser:string, input:{subject:string;email:string;ticket:string;name:string;confirmed:boolean}) {
+    async confirmSignup(browser:string, input:{subject:string;email:string;ticket:string;name:string;confirmed:boolean},handoff?:string) {
       const {subject,email,ticket,name,confirmed}=input;
       if(confirmed!==true || typeof browser!=="string" || !/^[a-f0-9]{64}$/.test(browser) ||
          typeof ticket!=="string" || !/^[a-f0-9]{64}$/.test(ticket) ||
          typeof subject!=="string" || !/^[1-9][0-9]{0,15}$/.test(subject) ||
          typeof email!=="string" || email.length>254 || isDemoAccount(email) ||
          typeof name!=="string" || !name.trim() || name.trim().length>80) return false;
-      return await run("signup",{digest:signupDigest(browser,subject,email,ticket),subject,email,name:name.trim()})===true;
+      return await run("signup",{digest:signupDigest(browser,subject,email,ticket),subject,email,name:name.trim(),
+        ...(handoff ? {handoff} : {})})===true;
+    },
+    async redeemSignup(digest:string) {
+      const row=await run("redeem_signup",{digest});
+      if (!row || typeof row !== "object" || Array.isArray(row) || row.is_active !== true ||
+          typeof row.id !== "string" || !row.id || typeof row.workspace_id !== "string" || !row.workspace_id ||
+          typeof row.email !== "string" || !row.email.trim() || typeof row.role !== "string" ||
+          typeof row.totp_enabled !== "boolean") return {step:"unavailable" as const};
+      return issueCredentials({id:row.id,workspace_id:row.workspace_id,role:row.role,
+        totp_enabled:row.totp_enabled},row.email);
     },
     async status(authorization:string) {
       const {member,tenant,emailOnly}=await memberFor(authorization);

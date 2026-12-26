@@ -4,9 +4,9 @@ import { wordpressConfirmation } from "../../src/lib/wordpress-confirmation";
 import { test, expect, vi } from "vitest";
 import { chromium } from "playwright";
 import { wordpressFlow } from "../../src/lib/wordpress-flow";
-import { confirmWordPressRegistration } from "../../src/lib/wordpress-registration";
+import { confirmAndContinue, exchangeSignup } from "../../src/lib/wordpress-registration";
 
-vi.mock("../../src/lib/jwt", () => ({}));
+vi.mock("../../src/lib/jwt", () => ({createClientJWT:()=>"fixture-session"}));
 vi.mock("../../src/lib/totp", () => ({}));
 vi.mock("../../src/lib/email-sender", () => ({}));
 vi.mock("../../src/lib/demo", () => ({ isDemoAccount: () => false }));
@@ -19,6 +19,7 @@ test("a browser can confirm once on the callback site and recover after cookie l
   const origin = "https://backend.test";
   const redirectUri = origin + "/api/auth/oauth/wordpress/callback";
   const pending = new Set();
+  const handoffs = new Set();
   let created = 0;
   let exchanges = 0;
   const db = { async rpc(name, {op,payload}) {
@@ -29,9 +30,16 @@ test("a browser can confirm once on the callback site and recover after cookie l
     if (op === "lookup") return { data:false };
     if (op === "signup") {
       const accepted = pending.delete(key);
-      if (accepted) created++;
+      if (accepted) {
+        created++;
+        handoffs.add(payload.handoff);
+      }
       return { data:accepted };
     }
+    if (op === "redeem_signup") return {data:handoffs.delete(key) && {
+      id:"test-member",workspace_id:"test-workspace",email:"pilot@example.invalid",
+      role:"owner",is_active:true,totp_enabled:false
+    }};
     throw Error("Unexpected operation");
   }};
   const flow = wordpressFlow(db,{clientId:"123",secret:"fixture",redirectUri});
@@ -87,10 +95,27 @@ test("a browser can confirm once on the callback site and recover after cookie l
           submitted = request.postData();
           attempts++;
         }
-        const accepted = await confirmWordPressRegistration(new Request(url,{
+        const result = await confirmAndContinue(new Request(url,{
           method:request.method(),headers,body:request.postData()
         }),origin,flow);
-        return route.fulfill({json:{accepted}});
+        return route.fulfill({status:result.status,headers:Object.fromEntries(result.headers),body:await result.text()});
+      }
+      if (url.href === origin + "/oauth/wordpress/continue") {
+        // Stand-in for the frontend auth store. Only the browser supplies the cookies.
+        return html(`<script>
+          fetch("/api/auth/oauth/wordpress/exchange",{method:"POST",headers:{"Content-Type":"application/json"}})
+            .then(r=>r.json()).then(data=>{
+              if(data.step==="signed-in" && data.token==="fixture-session" && data.workspaceId==="test-workspace")
+                location.replace("/dashboard");
+            });
+        </script>`);
+      }
+      if (url.href === origin + "/api/auth/oauth/wordpress/exchange") {
+        const result = await exchangeSignup(new Request(url,{method:request.method(),headers}),origin,flow);
+        return route.fulfill({status:result.status,json:await result.json()});
+      }
+      if (url.href === origin + "/dashboard") {
+        return html("<h1>Dashboard</h1>");
       }
       return route.abort();
     });
@@ -129,7 +154,10 @@ test("a browser can confirm once on the callback site and recover after cookie l
     expect(seenCookie).toBe(false);
     expect(created).toBe(0);
     await button.click();
-    await page.getByRole("heading",{name:"Workspace created"}).waitFor();
+    await page.getByRole("heading",{name:"Dashboard"}).waitFor();
+    expect(page.url()).toBe(origin+"/dashboard");
+    expect(exchanges).toBe(1);
+    expect(handoffs.size).toBe(0);
     expect(seenCookie).toBe(true);
     expect(attempts).toBe(1);
     expect(JSON.parse(submitted)).toMatchObject({name:"Pilot",confirmed:true});

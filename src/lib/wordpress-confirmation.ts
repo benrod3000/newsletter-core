@@ -76,8 +76,10 @@ button:disabled{opacity:.6;cursor:default}a{color:inherit;text-underline-offset:
       if (!result.ok || (await result.json()).accepted !== true) throw Error();
       form.hidden = true;
       document.querySelector("h1").textContent = "Workspace created";
-      status.textContent = "Sign in with WordPress.com to continue.";
-      link.textContent = "Sign in with WordPress.com";
+      status.textContent = "Opening your workspace…";
+      link.href = "/oauth/wordpress/continue";
+      link.textContent = "Continue to your workspace";
+      location.replace(link.href);
     } catch {
       status.textContent = "We couldn’t confirm your workspace. Start again to check your account.";
       link.textContent = "Restart signup";

@@ -3,7 +3,7 @@ import { expect, test, vi } from "vitest";
 import { verifyClientJWT, verifyPendingTOTPJWT } from "../jwt";
 import { getSupabaseClient } from "../supabase";
 import { wordpressFlow } from "../wordpress-flow";
-import { confirmWordPressRegistration } from "../wordpress-registration";
+import { confirmAndContinue, exchangeSignup } from "../wordpress-registration";
 
 vi.mock("../rate-limit", () => ({ rateLimit: async () => ({allowed:true}) }));
 vi.mock("../turnstile", () => ({ verifyTurnstileToken: async (t:string) => t === "synthetic" }));
@@ -74,15 +74,26 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("WordPress Connect registration
     const members = () => db.from("workspace_users").select("id,workspace_id,role")
       .eq("email",email).throwOnError();
     expect((await members()).data).toEqual([]);
-    const confirm = (browser:string) => confirmWordPressRegistration(new Request(origin+"/confirm", {
+    const confirm = (browser:string) => confirmAndContinue(new Request(origin+"/confirm", {
       method:"POST", headers:{"content-type":"application/json",origin,cookie:"__Host-veloce-wp="+browser},
       body:JSON.stringify({...proof,name,confirmed:true,turnstile_token:"synthetic"}),
     }),origin,flow);
-    expect(await confirm("0".repeat(64))).toBe(false);
+    expect((await confirm("0".repeat(64))).ok).toBe(false);
     expect((await members()).data).toEqual([]);
     const results = await Promise.all([confirm(first.browser),confirm(first.browser)]);
-    expect(results.sort()).toEqual([false,true]);
-    expect(await confirm(first.browser)).toBe(false);
+    expect(results.map(r=>r.status).sort()).toEqual([200,400]);
+    expect((await confirm(first.browser)).ok).toBe(false);
+    const pair = results.find(r=>r.ok)!.headers.get("set-cookie")!.split(";")[0];
+    const exchange = (browser=first.browser, source=origin) => exchangeSignup(new Request(origin+"/exchange",{
+      method:"POST",headers:{origin:source,"content-type":"application/json",cookie:"__Host-veloce-wp="+browser+"; "+pair}
+    }),origin,flow);
+    expect((await exchange("0".repeat(64))).status).toBe(403);
+    expect((await exchange(first.browser,"https://other.invalid")).status).toBe(403);
+    const redeemed = await Promise.all([exchange(),exchange()]);
+    expect(redeemed.map(r=>r.status).sort()).toEqual([200,403]);
+    const session = await redeemed.find(r=>r.ok)!.json();
+    expect(session.step).toBe("signed-in");
+    expect((await exchange()).status).toBe(403);
 
     const {data:org} = await db.from("organizations").select("id").eq("name",name).single().throwOnError();
     const {data:workspace} = await db.from("clients").select("id").eq("org_id",org.id).single().throwOnError();
@@ -95,6 +106,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("WordPress Connect registration
     const signed = await returning.login();
     if (signed.step !== "signed-in") throw new Error("Expected linked member");
     const claims = {userId:linked.membershipId,workspaceId:linked.workspaceId,email,role:"owner"};
+    expect(verifyClientJWT(session.token)).toMatchObject({...claims,aud:"session"});
     expect(verifyClientJWT(signed.token)).toMatchObject({...claims,aud:"session"});
     expect(verifyPendingTOTPJWT(signed.token)).toBeNull();
     await expect(returning.login()).rejects.toThrow();
