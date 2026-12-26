@@ -5,6 +5,7 @@ on:
       - 'supabase/migrations/20261226200500_wordpress_identity.sql'
       - 'scripts/wordpress-lab/**'
       - 'src/lib/wordpress*.ts'
+      - 'src/lib/__tests__/local-wordpress-registration.test.ts'
       - '.github/workflows/wordpress-lab.yml'
 permissions:
   contents: read

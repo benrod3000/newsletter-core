@@ -1,3 +1,7 @@
+import { NextRequest } from "next/server";
+import { generateSync } from "otplib";
+import { generateTOTPSecret } from "../totp";
+import { POST as verifySecondFactor } from "../../../app/api/auth/totp/verify/route";
 import { randomUUID } from "node:crypto";
 import { expect, test, vi } from "vitest";
 import { verifyClientJWT, verifyPendingTOTPJWT } from "../jwt";
@@ -5,6 +9,11 @@ import { getSupabaseClient } from "../supabase";
 import { wordpressFlow } from "../wordpress-flow";
 import { confirmAndContinue, exchangeSignup } from "../wordpress-registration";
 
+vi.mock("../audit-log", () => ({
+  logAudit:vi.fn(), extractRequestMeta:()=>({ip:"192.0.2.1",ua:"test"}),
+  AUDIT_ACTIONS:{LOGIN_FAILED:"login_failed",TOTP_VERIFIED:"totp_verified"}
+}));
+vi.mock("../record-login", () => ({ recordLogin:vi.fn() }));
 vi.mock("../rate-limit", () => ({ rateLimit: async () => ({allowed:true}) }));
 vi.mock("../turnstile", () => ({ verifyTurnstileToken: async (t:string) => t === "synthetic" }));
 vi.mock("../client-ip", () => ({ getClientIp: () => "192.0.2.1" }));
@@ -117,7 +126,8 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("WordPress Connect registration
     profile.email = "changed@example.invalid";
     expect(await (await begin()).login()).toEqual({step:"unavailable"});
     profile.email = email;
-    await db.from("workspace_users").update({totp_enabled:true}).eq("id",linked.membershipId).throwOnError();
+    const secret = generateTOTPSecret();
+    await db.from("workspace_users").update({totp_enabled:true,totp_secret:secret}).eq("id",linked.membershipId).throwOnError();
     expect(await (await begin()).finish()).toEqual({...linked,step:"require-totp"});
     const challenge = await (await begin()).login();
     if (challenge.step !== "totp-pending") throw new Error("Expected MFA challenge");
@@ -126,6 +136,19 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("WordPress Connect registration
     const pending = verifyPendingTOTPJWT(challenge.partialToken);
     expect(pending).toMatchObject({...claims,aud:"totp_pending"});
     expect(pending!.exp - pending!.iat).toBe(300);
+    const verify = (code:string) => verifySecondFactor(new NextRequest(origin+"/api/auth/totp/verify",{
+      method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({partial_token:challenge.partialToken,code})
+    }));
+    const current = generateSync({secret});
+    const wrong = (current[0] === "0" ? "1" : "0") + current.slice(1);
+    const rejected = await verify(wrong);
+    expect(rejected.status).toBe(401);
+    expect(await rejected.json()).not.toHaveProperty("token");
+    const accepted = await verify(generateSync({secret}));
+    expect(accepted.status).toBe(200);
+    const verified = await accepted.json();
+    expect(verifyClientJWT(verified.token)).toMatchObject({...claims,aud:"session"});
     await db.from("workspace_users").update({is_active:false}).eq("id",linked.membershipId).throwOnError();
     expect(await (await begin()).login()).toEqual({step:"unavailable"});
   } finally {
