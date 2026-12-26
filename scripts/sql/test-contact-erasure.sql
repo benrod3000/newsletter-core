@@ -9,6 +9,8 @@ DECLARE
   w uuid := 'f0000000-0000-4000-8000-000000000002';
   s uuid := 'f0000000-0000-4000-8000-000000000003';
   failed_column text;
+  failed_job uuid := gen_random_uuid();
+  peer uuid := gen_random_uuid();
   j uuid := gen_random_uuid();
 BEGIN
   IF has_function_privilege('anon','public.test_erase_contact(uuid,uuid,text)','EXECUTE')
@@ -75,6 +77,20 @@ BEGIN
   UPDATE public.subscribers SET email='ci-webhook@example.invalid' WHERE id=s;
   -- Reset only this synthetic fixture for the rollback assertions.
   UPDATE public.subscribers SET suppressed=false, suppressed_reason=NULL, consent_email_marketing=true WHERE id=s;
+  INSERT INTO public.campaign_jobs(id,campaign_id,workspace_id,total,status)
+    VALUES(j,'f0000000-0000-4000-8000-000000000004',w,2,'sending');
+  INSERT INTO public.campaign_job_recipients(job_id,subscriber_id,workspace_id,status,error)
+    VALUES(j,s,w,'sent',NULL),(j,peer,w,'failed','peer');
+  IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+    THEN RAISE EXCEPTION 'open job accepted'; END IF;
+  UPDATE public.campaign_jobs SET status='complete',completed_at=now(),sent_so_far=1 WHERE id=j;
+  INSERT INTO public.campaign_jobs(id,workspace_id,total,status,completed_at)
+    VALUES(failed_job,w,1,'failed',now());
+  INSERT INTO public.campaign_job_recipients(job_id,subscriber_id,workspace_id,status,error)
+    VALUES(failed_job,s,w,'failed','ci-webhook@example.invalid');
+  IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+    THEN RAISE EXCEPTION 'missing campaign ownership ignored'; END IF;
+  UPDATE public.campaign_jobs SET campaign_id='f0000000-0000-4000-8000-000000000004' WHERE id=failed_job;
   BEGIN
     PERFORM public.test_erase_contact(w,s,NULL);
     RAISE EXCEPTION 'expected audit failure';
@@ -86,11 +102,20 @@ BEGIN
     OR NOT EXISTS (SELECT FROM public.campaign_events WHERE subscriber_id=s AND email='ci-webhook@example.invalid'
       AND url='https://example.invalid/private' AND metadata='{"private":true}')
     OR EXISTS (SELECT FROM public.gdpr_audit_events WHERE subscriber_id=s AND action='delete')
+    OR (SELECT count(*) FROM public.campaign_job_recipients WHERE subscriber_id=s) <> 2
+    OR NOT EXISTS (SELECT FROM public.campaign_job_recipients WHERE job_id=failed_job AND subscriber_id=s AND error='ci-webhook@example.invalid')
   THEN RAISE EXCEPTION 'partial mutation'; END IF;
   IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'deleted'
   THEN RAISE EXCEPTION 'delete failed'; END IF;
   IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'missing'
   THEN RAISE EXCEPTION 'repeat succeeded'; END IF;
+  IF EXISTS (SELECT FROM public.campaign_job_recipients WHERE subscriber_id=s)
+    OR (SELECT count(DISTINCT subscriber_id) FROM public.campaign_job_recipients
+        WHERE job_id IN (j,failed_job) AND subscriber_id<>peer AND error IS NULL) <> 2
+    OR NOT EXISTS (SELECT FROM public.campaign_job_recipients WHERE job_id=j AND subscriber_id=peer AND error='peer')
+    OR NOT EXISTS (SELECT FROM public.campaign_job_progress(j) WHERE pending=0 AND sent=1 AND failed=1)
+    OR NOT EXISTS (SELECT FROM public.campaign_job_progress(failed_job) WHERE pending=0 AND sent=0 AND failed=1)
+    THEN RAISE EXCEPTION 'delivery history or totals incorrect'; END IF;
   IF EXISTS (SELECT FROM public.subscribers WHERE id=s)
     OR NOT EXISTS (SELECT FROM public.campaign_events WHERE workspace_id=w AND subscriber_id IS NULL
       AND email='deleted@redacted.local' AND url IS NULL AND metadata='{"gdpr_erased":true}')

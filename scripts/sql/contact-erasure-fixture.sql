@@ -19,6 +19,9 @@ DECLARE contact public.subscribers%ROWTYPE;
 BEGIN
   SELECT * INTO contact FROM public.subscribers WHERE workspace_id=w AND id=s FOR UPDATE;
   IF NOT FOUND THEN RETURN 'missing'; END IF;
+  -- Freeze the job and recipient together while checking the final outcome.
+  PERFORM 1 FROM public.campaign_job_recipients r JOIN public.campaign_jobs j ON j.id=r.job_id
+    WHERE r.subscriber_id=s ORDER BY j.id FOR UPDATE OF j,r;
   IF contact.suppressed IS NOT FALSE OR contact.consent_email_marketing IS NOT TRUE
      OR contact.email IS NULL OR btrim(contact.email)=''
      OR EXISTS (
@@ -35,9 +38,23 @@ BEGIN
      OR EXISTS (SELECT FROM public.automation_logs l LEFT JOIN public.automation_triggers t ON t.id=l.automation_id
        WHERE l.subscriber_id=s AND (l.workspace_id IS DISTINCT FROM w OR t.workspace_id IS DISTINCT FROM w
          OR l.status NOT IN ('success','failed')))
-     OR EXISTS (SELECT FROM public.campaign_job_recipients WHERE subscriber_id=s)
+     OR EXISTS (
+       SELECT FROM public.campaign_job_recipients r
+       LEFT JOIN public.campaign_jobs j ON j.id=r.job_id
+       LEFT JOIN public.campaigns c ON c.id=j.campaign_id
+       WHERE r.subscriber_id=s AND (r.workspace_id IS DISTINCT FROM w
+         OR j.workspace_id IS DISTINCT FROM w OR c.workspace_id IS DISTINCT FROM w
+         OR j.completed_at IS NULL OR j.status IS NULL OR j.status NOT IN ('complete','failed')
+         OR r.status NOT IN ('sent','failed')
+         OR (j.status='failed' AND r.status='sent'))
+     )
      OR EXISTS (SELECT FROM public.campaign_events WHERE subscriber_id=s AND workspace_id IS DISTINCT FROM w)
   THEN RETURN 'review'; END IF;
+  -- Preserve campaign_job_progress counts without retaining a shared contact key.
+  UPDATE public.campaign_job_recipients SET subscriber_id=gen_random_uuid(), error=NULL
+    WHERE subscriber_id=s AND workspace_id=w AND status IN ('sent','failed');
+  IF EXISTS (SELECT FROM public.campaign_job_recipients WHERE subscriber_id=s)
+    THEN RAISE EXCEPTION 'delivery state changed during erasure'; END IF;
   DELETE FROM public.widget_events e USING public.widgets f
     WHERE e.subscriber_id=s AND e.workspace_id=w AND f.id=e.widget_id AND f.workspace_id=w;
   DELETE FROM public.automation_logs l USING public.automation_triggers t
