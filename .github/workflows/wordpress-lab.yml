@@ -35,18 +35,7 @@ jobs:
       - run: node --test scripts/wordpress-lab/storage.mjs
   browser:
     runs-on: ubuntu-24.04
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_PASSWORD: local-test-only
-          POSTGRES_DB: placement_test
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d placement_test"
-          --health-interval 5s --health-timeout 5s --health-retries 10
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,9 +43,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.54.11
+      - run: |
+          if [ ! -f supabase/config.toml ]; then supabase init; fi
+          supabase start
       - run: npm ci --ignore-scripts
-      - run: npm install --prefix scripts/wordpress-lab --no-save --ignore-scripts playwright@1.56.1 pg@8.16.3
-      - run: node --test scripts/wordpress-lab/storage.mjs
+      - run: npm install --prefix scripts/wordpress-lab --no-save --ignore-scripts playwright@1.56.1
       - uses: actions/checkout@v4
         with:
           repository: benrod3000/newsletter
@@ -67,12 +61,22 @@ jobs:
         working-directory: wp-preview-frontend
         env:
           VITE_WORDPRESS_PREVIEW: 'true'
-          VITE_API_URL: https://backend.test
+          VITE_API_URL: https://127.0.0.1:8443
         run: |
           npm ci --ignore-scripts
           npm run build
       - run: scripts/wordpress-lab/node_modules/.bin/playwright install --with-deps chromium
-      - name: Rehearse browser cookies and signup without provider access
+      - name: Test signup and dashboard over private HTTPS with disposable Supabase
         run: |
-          echo 'export default { test: { include: ["scripts/wordpress-lab/browser.test.mjs"] } };' > wordpress-browser.config.mjs
-          ./node_modules/.bin/vitest run --config wordpress-browser.config.mjs
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1" -keyout "$RUNNER_TEMP/key.pem" -out "$RUNNER_TEMP/cert.pem"
+          echo 'import config from "./vitest.config.ts"; export default {...config,test:{...config.test,include:["scripts/wordpress-lab/browser.test.mjs"]}};' > wordpress-browser.config.mjs
+          python3 - <<'PY'
+          import json, os, secrets, subprocess
+          config = json.loads(subprocess.check_output(['supabase','status','-o','json']))
+          env = dict(os.environ, JWT_SECRET=secrets.token_hex(32),
+                     SUPABASE_URL=config['API_URL'], SUPABASE_SERVICE_ROLE_KEY=config['SERVICE_ROLE_KEY'],
+                     SUPABASE_ANON_KEY=config['ANON_KEY'], SUPABASE_JWT_SECRET=config['JWT_SECRET'])
+          subprocess.run(['./node_modules/.bin/vitest','run','--config','wordpress-browser.config.mjs'],env=env,check=True)
+          PY
+      - if: always()
+        run: supabase stop --no-backup
