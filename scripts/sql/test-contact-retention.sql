@@ -8,6 +8,7 @@ DECLARE
   form_id uuid := gen_random_uuid();
   list_key uuid := gen_random_uuid();
   actor_id uuid := gen_random_uuid();
+  failed_key uuid := gen_random_uuid();
   automation_key uuid := gen_random_uuid();
 BEGIN
   INSERT INTO public.widgets(id, workspace_id, name, slug) VALUES(form_id,w,'Fixture','ci-retention');
@@ -18,7 +19,8 @@ BEGIN
   INSERT INTO public.workspace_users(id,workspace_id,email,password_hash,role,is_active)
     VALUES(actor_id,w,'retention@example.invalid','disabled','owner',false);
   INSERT INTO public.automation_triggers(id,workspace_id,name,trigger_type,created_by,is_active)
-    VALUES(automation_key,w,'Fixture','subscriber_joined',actor_id,false);
+    VALUES(automation_key,w,'Fixture','subscriber_joined',actor_id,false),
+      (failed_key,w,'Failure','subscriber_joined',actor_id,false);
   INSERT INTO public.automation_logs(automation_id,workspace_id,subscriber_id,trigger_event)
     VALUES(automation_key,w,s,'{"fixture":true}');
   IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
@@ -42,7 +44,7 @@ BEGIN
   INSERT INTO public.widget_events(widget_id,workspace_id,subscriber_id,event_type)
     VALUES(form_id,w,peer,'submission');
   INSERT INTO public.automation_logs(automation_id,workspace_id,subscriber_id,trigger_event,status)
-    VALUES(automation_key,w,peer,'{}','success'),(automation_key,w,s,'{}','failed');
+    VALUES(automation_key,w,peer,'{}','success'),(failed_key,w,s,'{}','failed');
 
   INSERT INTO public.widget_submissions(widget_id,workspace_id,subscriber_id,email,ip_address,user_agent,referrer,postal_code)
     VALUES(form_id,w,s,'fixture@example.invalid','192.0.2.1','fixture','https://example.invalid','90001');
@@ -72,7 +74,7 @@ BEGIN
     END;
     IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'deleted'
       THEN RAISE EXCEPTION 'matched submission blocked erasure'; END IF;
-    IF EXISTS (SELECT FROM public.automation_logs WHERE automation_id=automation_key AND subscriber_id IS DISTINCT FROM peer)
+    IF EXISTS (SELECT FROM public.automation_logs WHERE automation_id IN (automation_key,failed_key) AND subscriber_id IS DISTINCT FROM peer)
       OR EXISTS (SELECT FROM public.widget_events WHERE widget_id=form_id AND subscriber_id IS DISTINCT FROM peer)
       OR NOT EXISTS (SELECT FROM public.automation_logs WHERE subscriber_id=peer)
       OR NOT EXISTS (SELECT FROM public.widget_events WHERE subscriber_id=peer)
