@@ -67,14 +67,14 @@ DO $$ DECLARE ids uuid[]; BEGIN
   RAISE EXCEPTION 'duplicate attempt accepted';
  EXCEPTION WHEN unique_violation THEN NULL;
  END;
-END $;
+END $$;
 
 -- Both workers disappeared. Only #3 had started provider dispatch.
 UPDATE campaign_job_recipients SET claimed_at = now() - interval '2 days'
 WHERE subscriber_id IN ('00000000-0000-0000-0000-000000000003','00000000-0000-0000-0000-000000000005');
 UPDATE subscribers SET consent_email_marketing = false WHERE id = '00000000-0000-0000-0000-000000000005';
 UPDATE subscribers SET consent_email_marketing = true WHERE id = '00000000-0000-0000-0000-000000000003';
-DO $ BEGIN
+DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM claim_campaign_recipients('00000000-0000-0000-0000-000000000001')) THEN
     RAISE EXCEPTION 'stale recovery reclaimed a reserved or unsubscribed recipient';
   END IF;
@@ -84,13 +84,13 @@ DO $ BEGIN
   IF NOT EXISTS (SELECT 1 FROM campaign_job_recipients WHERE subscriber_id='00000000-0000-0000-0000-000000000003' AND status='pending' AND dispatch_started_at IS NOT NULL) THEN
     RAISE EXCEPTION 'resubscription cleared an uncertain dispatch';
   END IF;
-END $;
+END $$;
 UPDATE subscribers SET consent_email_marketing = true WHERE id = '00000000-0000-0000-0000-000000000005';
-DO $ BEGIN
+DO $$ BEGIN
   IF EXISTS (SELECT 1 FROM claim_campaign_recipients('00000000-0000-0000-0000-000000000001')) THEN
     RAISE EXCEPTION 'resubscription revived a prior campaign';
   END IF;
-END $;
+END $$;
 SQL
 echo "Stale recovery, unsubscribe and resubscription checks passed."
 echo "Isolated migration, workspace claim, consent and dispatch reservation checks passed."
