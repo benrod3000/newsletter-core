@@ -116,7 +116,8 @@ def restore_drill():
 
     def run(db, query, admin=False, private=False):
         role = "supabase_admin" if admin else "postgres"
-        result = subprocess.run(docker + ["psql", "-XqAt", "-U", role, "-d", db,
+        runner = docker + (["sh", "-ec", 'PGPASSWORD="$POSTGRES_PASSWORD" exec psql "$@"', "psql"] if admin else ["psql"])
+        result = subprocess.run(runner + ["-w", "-XqAt", "-U", role, "-d", db,
                                 "-v", "ON_ERROR_STOP=1"], input=query, text=True,
                                 capture_output=True, timeout=45)
         if result.returncode:
@@ -142,7 +143,9 @@ def restore_drill():
     try:
         run(target, """CREATE SCHEMA IF NOT EXISTS extensions;
           CREATE EXTENSION IF NOT EXISTS pgcrypto WITH SCHEMA extensions;
-          CREATE EXTENSION IF NOT EXISTS supabase_vault CASCADE;
+          CREATE SCHEMA IF NOT EXISTS vault;
+          CREATE EXTENSION IF NOT EXISTS supabase_vault WITH SCHEMA vault CASCADE;
+          GRANT SELECT, INSERT, UPDATE ON vault.secrets TO postgres;
           GRANT USAGE ON SCHEMA extensions,vault TO postgres;
           GRANT SELECT ON vault.decrypted_secrets TO postgres;
           GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA vault TO postgres;""", admin=True)
@@ -168,7 +171,7 @@ def restore_drill():
 COPY expected FROM STDIN;
 """ + registry + """
 \\.
-INSERT INTO ci_optout.versions SELECT g,gen_random_uuid(),checksum FROM expected;""")
+INSERT INTO ci_optout.versions SELECT g,vault.create_secret('not-restored'),checksum FROM expected;""")
         unavailable()
         def hydrate(rows):
             run(target, """BEGIN;
@@ -176,10 +179,10 @@ CREATE TEMP TABLE material(g integer, value text) ON COMMIT DROP;
 COPY material FROM STDIN;
 """ + rows + """
 \\.
-ALTER TABLE ci_optout.versions DISABLE TRIGGER keep_history;
-UPDATE ci_optout.versions v SET vault_id=vault.create_secret(m.value)
- FROM material m WHERE m.g=v.generation;
-ALTER TABLE ci_optout.versions ENABLE TRIGGER keep_history;
+DO $$ BEGIN
+  PERFORM vault.update_secret(v.vault_id,m.value)
+    FROM material m JOIN ci_optout.versions v ON m.g=v.generation;
+END $$;
 COMMIT;""", private=True)
         hydrate(keys.splitlines()[1])
         unavailable()
