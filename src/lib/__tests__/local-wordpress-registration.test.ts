@@ -38,7 +38,12 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("WordPress Connect registration
     const state = new URL(url).searchParams.get("state")!;
     const browser = cookie.split(";")[0].split("=")[1];
     const query = new URLSearchParams({state,code:randomUUID()});
-    return {browser,query,finish:()=>flow.finish(query,browser)};
+    const redirect = new URL(url).searchParams.get("redirect_uri");
+    expect(redirect).toBe(origin + "/api/auth/oauth/wordpress/callback");
+    const pair = cookie.split(";")[0];
+    const finish = (header = pair, target = redirect, method = "GET") =>
+      flow.finishCallback(new Request(target + "?" + query, {method,headers:{cookie:header}}));
+    return {browser,query,finish,pair};
   }
   try {
     const denied = await begin();
@@ -51,7 +56,13 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("WordPress Connect registration
     expect(exchanges).toBe(0);
 
     const first = await begin();
-    await expect(flow.finish(first.query,"0".repeat(64))).rejects.toThrow();
+    await expect(first.finish("")).rejects.toThrow();
+    await expect(first.finish(first.pair + "; " + first.pair)).rejects.toThrow();
+    await expect(first.finish("__Host-veloce-wp=" + "0".repeat(64))).rejects.toThrow();
+    await expect(first.finish(first.pair, origin + "/api/auth/wordpress/link")).rejects.toThrow();
+    await expect(first.finish(first.pair, "https://other.invalid/api/auth/oauth/wordpress/callback")).rejects.toThrow();
+    await expect(first.finish(first.pair, undefined, "POST")).rejects.toThrow();
+    expect(exchanges).toBe(0);
     const proof = await first.finish();
     await expect(first.finish()).rejects.toThrow();
     expect(exchanges).toBe(1);
