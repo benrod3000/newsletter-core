@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { getGoogleTokens, getGitHubTokens, verifyOAuthState, findOrCreateOAuthUser } from "../oauth";
+import { getGoogleTokens, getGitHubTokens, verifyOAuthState, findOrCreateOAuthUser, GitHubRegistrationClosedError } from "../oauth";
 
 /**
  * OAuth sign-in.
@@ -158,5 +158,21 @@ describe("OAuth fail-closed account lookup", () => {
     fetchMock.mockReturnValueOnce(jsonResponse([{ id: "u" }, { id: "v" }]));
     await expect(findOrCreateOAuthUser("a@example.invalid", "A")).rejects.toThrow(/multiple workspaces/i);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Existing-only GitHub", () => {
+  it("does not provision when no existing membership matches", async () => {
+    fetchMock.mockReturnValueOnce(jsonResponse([]));
+    await expect(findOrCreateOAuthUser("a@example.invalid", "A", false)).rejects.toBeInstanceOf(GitHubRegistrationClosedError);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toMatch(/\/rpc\/resolve_existing_verified_oauth_member$/);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ p_email: "a@example.invalid" });
+  });
+  it("keeps ambiguity and inactive-account protection", async () => {
+    fetchMock.mockReturnValueOnce(jsonResponse([{ id: "u" }, { id: "v" }]));
+    await expect(findOrCreateOAuthUser("a@example.invalid", "A", false)).rejects.toThrow(/multiple workspaces/i);
+    fetchMock.mockReturnValueOnce(jsonResponse([{ id: "u", is_active: false }]));
+    await expect(findOrCreateOAuthUser("a@example.invalid", "A", false)).rejects.toThrow(/unavailable/i);
   });
 });

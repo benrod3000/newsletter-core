@@ -203,7 +203,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("CSV import and filtered export
 }, 30000);
 
 
-test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("verified OAuth callbacks share one new organization and honor account restrictions", async () => {
+test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("Google provisions once, existing GitHub members sign in, and new GitHub registration is closed", async () => {
   expect(process.env.GITHUB_ACTIONS).toBe("true");
   const base = process.env.SUPABASE_URL!;
   expect(base).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
@@ -248,7 +248,35 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("verified OAuth callbacks share
       expect(invalid.headers.get("location")).toMatch(/login\?oauth_error=csrf$/);
     }
     expect(calls).toHaveLength(0);
-    const [first, second] = await Promise.all([login(google), login(github)]);
+    // GitHub login is not a back door for first-time registration.
+    const closed = await github(request("state=fixture&code=synthetic"));
+    expect(closed.headers.get("location")).toMatch(/login\?oauth_error=github_registration_closed$/);
+    expect(new URL(closed.headers.get("location")!).hash).toBe("");
+    const { count: missingMemberCount } = await db.from("workspace_users")
+      .select("id",{head:true,count:"exact"}).eq("email",email).throwOnError();
+    const { count: missingOrgCount } = await db.from("organizations")
+      .select("id",{head:true,count:"exact"}).eq("name",name+"'s Workspace").throwOnError();
+    expect(missingMemberCount).toBe(0);
+    expect(missingOrgCount).toBe(0);
+    const { count: missingWorkspaceCount } = await db.from("clients")
+      .select("id",{head:true,count:"exact"}).eq("name",name+"'s Workspace").throwOnError();
+    expect(missingWorkspaceCount).toBe(0);
+
+    // Whichever provider gets the address lock first, only Google can create.
+    const [first, second, concurrent] = await Promise.all([
+      login(google), login(google), github(request("state=fixture&code=concurrent")),
+    ]);
+    const mixed = new URL(concurrent.headers.get("location")!);
+    if (mixed.pathname === "/login") {
+      expect(mixed.searchParams.get("oauth_error")).toBe("github_registration_closed");
+      expect(mixed.hash).toBe("");
+    } else {
+      expect(mixed.pathname).toBe("/oauth/callback");
+      const fields = new URLSearchParams(mixed.hash.slice(1));
+      expect(fields.get("workspaceId")).toBe(first.workspace);
+      expect(fields.get("email")).toBe(email);
+      expect(fields.get("token")).toBeTruthy();
+    }
     expect(first.workspace).toBeTruthy();
     expect(second.workspace).toBe(first.workspace);
     const returning = await login(github);
@@ -281,17 +309,24 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("verified OAuth callbacks share
       .eq("campaign_id",row.id).throwOnError();
     expect(count).toBe(0);
     await db.from("workspace_users").update({totp_enabled:true}).eq("email",email).throwOnError();
-    const challenge = await google(request("state=fixture&code=synthetic"));
-    const pending = new URLSearchParams(new URL(challenge.headers.get("location")!).hash.slice(1));
-    expect(pending.get("requires_totp")).toBe("true");
-    expect(pending.has("token")).toBe(false);
-    expect(pending.has("partial_token")).toBe(true);
+    for (const route of [google, github]) {
+      const challenge = await route(request("state=fixture&code=synthetic"));
+      const pending = new URLSearchParams(new URL(challenge.headers.get("location")!).hash.slice(1));
+      expect(pending.get("requires_totp")).toBe("true");
+      expect(pending.has("token")).toBe(false);
+      expect(pending.has("partial_token")).toBe(true);
+    }
     const anon = process.env.SUPABASE_ANON_KEY!;
     const forbidden = await original(base+"/rest/v1/rpc/resolve_verified_oauth_member", {
       method:"POST", headers:{apikey:anon,Authorization:"Bearer "+anon,"Content-Type":"application/json"},
       body:JSON.stringify({p_email:email,p_name:name}),
     });
     expect([401,403,404]).toContain(forbidden.status);
+    const forbiddenLookup = await original(base+"/rest/v1/rpc/resolve_existing_verified_oauth_member", {
+      method:"POST", headers:{apikey:anon,Authorization:"Bearer "+anon,"Content-Type":"application/json"},
+      body:JSON.stringify({p_email:email}),
+    });
+    expect([401,403,404]).toContain(forbiddenLookup.status);
   } finally {
     vi.unstubAllGlobals();
   }

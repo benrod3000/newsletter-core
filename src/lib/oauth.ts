@@ -105,11 +105,18 @@ export async function getGitHubTokens(code: string): Promise<{ access_token: str
   return { access_token: tokens.access_token, email: primaryEmail, name: user.name || user.login, login: user.login };
 }
 
+export class GitHubRegistrationClosedError extends Error {
+  constructor() {
+    super("GitHub registration is closed");
+    this.name = "GitHubRegistrationClosedError";
+  }
+}
+
 /**
  * Find or create a workspace user from OAuth email
  * Returns { token, workspaceId, email, role }
  */
-export async function findOrCreateOAuthUser(email: string, name: string): Promise<{
+export async function findOrCreateOAuthUser(email: string, name: string, allowCreate = true): Promise<{
   token?: string;
   workspaceId: string;
   email: string;
@@ -127,14 +134,18 @@ export async function findOrCreateOAuthUser(email: string, name: string): Promis
   const safeName = (name || email.split("@")[0] || "New").trim() || "New";
 
   // Read existing memberships or provision all three rows in one transaction.
-  const checkRes = await fetch(`${supabaseUrl}/rest/v1/rpc/resolve_verified_oauth_member`, {
+  const rpc = allowCreate ? "resolve_verified_oauth_member" : "resolve_existing_verified_oauth_member";
+  const checkRes = await fetch(`${supabaseUrl}/rest/v1/rpc/${rpc}`, {
     method: "POST",
     headers: { ...auth, "Content-Type": "application/json" },
-    body: JSON.stringify({ p_email: email.trim().toLowerCase(), p_name: safeName }),
+    body: JSON.stringify(allowCreate
+      ? { p_email: email.trim().toLowerCase(), p_name: safeName }
+      : { p_email: email.trim().toLowerCase() }),
   });
   const existing = await checkRes.json();
 
   if (!checkRes.ok || !Array.isArray(existing)) throw new Error("Could not verify existing account");
+  if (!allowCreate && existing.length === 0) throw new GitHubRegistrationClosedError();
   if (existing.length > 1) throw new Error("Multiple workspaces match this email; sign in with your workspace credentials");
   if (existing.length > 0) {
     const user = existing[0];

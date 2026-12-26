@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getGitHubTokens, findOrCreateOAuthUser, verifyOAuthState } from "@/lib/oauth";
+import { getGitHubTokens, findOrCreateOAuthUser, verifyOAuthState, GitHubRegistrationClosedError } from "@/lib/oauth";
 
 const FRONTEND_URL = "https://newsletter.brod3000.com";
 
@@ -24,7 +24,7 @@ export async function GET(req: NextRequest) {
 
   try {
     const userInfo = await getGitHubTokens(code);
-    const result = await findOrCreateOAuthUser(userInfo.email, userInfo.name || userInfo.login);
+    const result = await findOrCreateOAuthUser(userInfo.email, userInfo.name || userInfo.login, false);
 
     if (result.requires_totp) {
       return NextResponse.redirect(
@@ -35,8 +35,11 @@ export async function GET(req: NextRequest) {
     return NextResponse.redirect(
       `${FRONTEND_URL}/oauth/callback#token=${result.token}&workspaceId=${result.workspaceId}&email=${encodeURIComponent(result.email)}&role=${result.role}`
     );
-  } catch (err: any) {
-    console.error("[oauth/github] Error:", err?.message);
+  } catch (err: unknown) {
+    if (err instanceof GitHubRegistrationClosedError) {
+      return NextResponse.redirect(`${FRONTEND_URL}/login?oauth_error=github_registration_closed`);
+    }
+    console.error("[oauth/github] Error:", err instanceof Error ? err.name : "unknown");
     return NextResponse.redirect(`${FRONTEND_URL}/login?oauth_error=token_exchange_failed`);
   }
 }
