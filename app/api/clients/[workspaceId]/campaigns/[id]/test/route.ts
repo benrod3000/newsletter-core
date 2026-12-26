@@ -74,10 +74,16 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
 
     // Throws when the workspace has no usable provider, which is the honest outcome:
     // a test send that cannot send must not report success.
-    const { fromEmail, fromName, dispatchConfig, branding } = await getWorkspaceSender(
+    const { fromEmail, fromName, dispatchConfig, branding, sandboxMode } = await getWorkspaceSender(
       supabase,
       workspaceId
     );
+
+    if (sandboxMode !== false || dispatchConfig.sandbox) {
+      return NextResponse.json({ error: sandboxMode === true || dispatchConfig.sandbox
+        ? "Sandbox is on. No test email was sent. You can still preview the draft."
+        : "Could not verify sandbox mode. No test email was sent." }, { status: 409, headers: CORS });
+    }
 
     const html = buildHtmlFromEditor(
       campaign.editor_html || "",
@@ -98,6 +104,9 @@ export const POST = withWorkspace<{ workspaceId: string; id: string }>(
       dispatchConfig
     );
 
+    if (result.provider === "sandbox") {
+      return NextResponse.json({ error: "This test was simulated. No email was sent." }, { status: 409, headers: CORS });
+    }
     if (!result.success) {
       // The dispatcher reports a rejection rather than throwing, so without this the
       // route returned 200 for a message that was never accepted - which is how a

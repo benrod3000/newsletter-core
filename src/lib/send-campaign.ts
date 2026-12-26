@@ -61,7 +61,7 @@ export function isValidAudience(value: unknown): value is Audience {
 export async function getWorkspaceSender(
   supabase: ReturnType<typeof getSupabaseClient>,
   workspaceId: string
-): Promise<{ fromEmail: string; fromName: string; dispatchConfig: DispatchConfig; branding: Branding }> {
+): Promise<{ fromEmail: string; fromName: string; dispatchConfig: DispatchConfig; sandboxMode: boolean | null; branding: Branding }> {
   const { data: client, error } = await supabase
     .from("clients")
     .select(
@@ -86,6 +86,7 @@ export async function getWorkspaceSender(
   }
 
   return {
+    sandboxMode: client.sandbox_mode,
     branding: resolveBranding(client),
     fromEmail:
       client.sender_email || client.ses_from_email || process.env.SENDGRID_FROM_EMAIL || PLATFORM_FALLBACK_FROM_EMAIL,

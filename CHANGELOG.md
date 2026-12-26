@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 25, 2026
 
+- Campaign tests now stop before dispatch if sandbox mode is on or unknown. A simulated result cannot authorize a broadcast.
+
 - Fixed first-time Google and GitHub signup. The organization, workspace and owner are created together. Concurrent OAuth callbacks for one verified address reuse the same workspace.
 
 - Fixed the first redirect for Google and GitHub sign-in. Both now send the registered client ID under the name the provider expects.
