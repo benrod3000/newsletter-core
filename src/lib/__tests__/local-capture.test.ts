@@ -165,6 +165,26 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("CSV import and filtered export
     expect(await exported("search=tour")).toHaveLength(1);
     expect((await download("status=confirmed&status=suppressed")).status).toBe(400);
     expect(confirmed[0]).not.toHaveProperty("unsubscribe_token");
+    const keep = randomUUID(), drop = randomUUID();
+    await db.from("subscribers").insert([
+      { id: keep, workspace_id: ws, email: "keep@example.invalid", suppressed: false, consent_email_marketing: false },
+      { id: drop, workspace_id: ws, email: "drop@example.invalid", suppressed: false, consent_email_marketing: true },
+    ]).throwOnError();
+    const { DELETE: one } = await import("../../../app/api/clients/[workspaceId]/subscribers/[id]/route");
+    const { DELETE: many } = await import("../../../app/api/clients/[workspaceId]/subscribers/route");
+    const del = (ids?: string[]) => new NextRequest("http://localhost/subscribers", {
+      method: "DELETE", headers: { Authorization: "Bearer " + token, "content-type": "application/json" },
+      body: ids ? JSON.stringify({ ids }) : undefined,
+    });
+    expect((await one(del(), { params: Promise.resolve({ workspaceId: ws, id: keep }) })).status).toBe(409);
+    const mixed = await many(del([keep,drop]), { params: Promise.resolve({ workspaceId: ws }) });
+    expect(await mixed.json()).toMatchObject({ deleted: 1, deletedIds: [drop] });
+    expect(await run(false, "KEEP@example.invalid")).toBe(0);
+    expect(await run(true, "keep@example.invalid")).toBe(0);
+    const retained = await db.from("subscribers").select("id,consent_email_marketing")
+      .eq("workspace_id",ws).eq("id",keep).single().throwOnError();
+    expect(retained.data).toEqual({id:keep,consent_email_marketing:false});
+
     const viewer = randomUUID();
     const viewerEmail = "viewer@example.invalid";
     await db.from("workspace_users").insert({id:viewer,workspace_id:ws,email:viewerEmail,

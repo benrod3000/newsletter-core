@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 25, 2026
 
+- Keep contacts without email permission during ordinary single and bulk deletion so CSV reimports cannot reset their consent.
+
 - Skip the provider check when sandbox status is missing. The test email endpoint already blocks this case.
 
 - Report sandbox mode without probing providers. Keep unverified keys and senders unknown. Check viewer export denial on disposable Supabase.

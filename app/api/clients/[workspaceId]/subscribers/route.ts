@@ -215,6 +215,7 @@ export const DELETE = withWorkspace(
     const { data, error } = await db
       .from("subscribers")
       .delete()
+      .eq("consent_email_marketing", true)
       .in("id", parsed.data.ids)
       .eq("workspace_id", ctx.workspaceId)
       .eq("suppressed", false)
