@@ -64,6 +64,10 @@ export const GET = withWorkspace(async ({ ctx }) => {
     );
   }
 
+  if (typeof client.sandbox_mode !== "boolean") {
+    return NextResponse.json({ error: "Sandbox status unavailable" }, { status: 409, headers: CORS });
+  }
+
   const provider = client.email_provider || "sendgrid";
   const status: ProviderStatus = {
     provider,

@@ -140,6 +140,14 @@ afterEach(() => {
   globalThis.fetch = originalFetch;
 });
 
+it("skips provider checks when sandbox mode is unknown", async () => {
+  chain.maybeSingle.mockResolvedValue({ data: {...workspace({}), sandbox_mode:null}, error:null });
+  const probe = vi.fn();
+  globalThis.fetch = probe;
+  expect(await get()).toEqual({error:"Sandbox status unavailable"});
+  expect(probe).not.toHaveBeenCalled();
+});
+
 it("reports sandbox without contacting a provider", async () => {
   chain.maybeSingle.mockResolvedValue({ data: workspace({sandbox_mode:true}), error:null });
   const probe = vi.fn();
