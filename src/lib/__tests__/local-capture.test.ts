@@ -238,7 +238,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("verified OAuth callbacks share
     expect(fields.has("token")).toBe(true);
     expect(fields.get("role")).toBe("owner");
     expect(fields.get("email")).toBe(email);
-    return fields.get("workspaceId");
+    return { workspace: fields.get("workspaceId"), token: fields.get("token") };
   }
   try {
     for (const route of [google, github]) {
@@ -249,14 +249,37 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("verified OAuth callbacks share
     }
     expect(calls).toHaveLength(0);
     const [first, second] = await Promise.all([login(google), login(github)]);
-    expect(first).toBeTruthy();
-    expect(second).toBe(first);
-    expect(await login(github)).toBe(first);
+    expect(first.workspace).toBeTruthy();
+    expect(second.workspace).toBe(first.workspace);
+    const returning = await login(github);
+    expect(returning.workspace).toBe(first.workspace);
     const { data: org } = await db.from("organizations").select("id").eq("name",name+"'s Workspace").single().throwOnError();
     const { data: ws } = await db.from("clients").select("id").eq("org_id",org.id).single().throwOnError();
-    expect(ws.id).toBe(first);
+    expect(ws.id).toBe(first.workspace);
     const { data: owner } = await db.from("workspace_users").select("workspace_id,role").eq("email",email).single().throwOnError();
-    expect(owner).toEqual({workspace_id:first,role:"owner"});
+    expect(owner).toEqual({workspace_id:first.workspace,role:"owner"});
+
+    // Exercise the actual session issued by the callback, not a hand-built test token.
+    const campaigns = await import("../../../app/api/clients/[workspaceId]/campaigns/route");
+    const url = "http://localhost/api/clients/" + ws.id + "/campaigns";
+    const params = { params: Promise.resolve({ workspaceId: ws.id }) };
+    const fields = {title:"Los Angeles dates",subject:"Los Angeles dates",audience:"confirmed",
+      editor_html:"<p>The first show is on Friday.</p>"};
+    const created = await campaigns.POST(new NextRequest(url, {
+      method:"POST", headers:{Authorization:"Bearer " + first.token,"content-type":"application/json"},
+      body:JSON.stringify(fields)
+    }), params);
+    expect(created.status).toBe(201);
+    const row = await created.json();
+    expect(row).toMatchObject({...fields,id:expect.any(String),status:"draft",sent_count:0});
+    const listed = await campaigns.GET(new NextRequest(url, {
+      headers:{Authorization:"Bearer " + returning.token}
+    }), params);
+    expect(listed.status).toBe(200);
+    expect(await listed.json()).toMatchObject({total:1,campaigns:[{...fields,id:row.id,status:"draft"}]});
+    const {count} = await db.from("campaign_jobs").select("id",{head:true,count:"exact"})
+      .eq("campaign_id",row.id).throwOnError();
+    expect(count).toBe(0);
     await db.from("workspace_users").update({totp_enabled:true}).eq("email",email).throwOnError();
     const challenge = await google(request("state=fixture&code=synthetic"));
     const pending = new URLSearchParams(new URL(challenge.headers.get("location")!).hash.slice(1));
