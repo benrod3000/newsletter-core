@@ -28,6 +28,15 @@ BEGIN
     (g, vault.create_secret(encode(material,'hex')), extensions.digest(material,'sha256'));
 END $$;
 REVOKE ALL ON FUNCTION ci_optout.rotate_for_test(integer) FROM PUBLIC,anon,authenticated,service_role;
+-- A missing registry row silently defeats lookup even if its Vault secret exists.
+CREATE FUNCTION ci_optout.keep_versions() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+  RAISE EXCEPTION 'Opt-out key history is append-only' USING ERRCODE='Z0098';
+END $$;
+REVOKE ALL ON FUNCTION ci_optout.keep_versions() FROM PUBLIC,anon,authenticated,service_role;
+CREATE TRIGGER keep_history BEFORE DELETE OR UPDATE OR TRUNCATE ON ci_optout.versions
+  FOR EACH STATEMENT EXECUTE FUNCTION ci_optout.keep_versions();
 SELECT ci_optout.rotate_for_test(1);
 
 CREATE FUNCTION ci_optout.tags(w uuid,address text) RETURNS bytea[]
