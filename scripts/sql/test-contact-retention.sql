@@ -7,6 +7,7 @@ DECLARE
   peer uuid := gen_random_uuid();
   form_id uuid := gen_random_uuid();
   list_key uuid := gen_random_uuid();
+  other_campaign uuid := gen_random_uuid();
   actor_id uuid := gen_random_uuid();
   failed_key uuid := gen_random_uuid();
   automation_key uuid := gen_random_uuid();
@@ -62,6 +63,32 @@ BEGIN
       THEN RAISE EXCEPTION 'detached submission ignored'; END IF;
     UPDATE public.widget_submissions SET email='other@example.invalid'
       WHERE widget_id=form_id AND subscriber_id IS NULL;
+    -- All other ownership checks now pass. Change only the campaign evidence.
+    INSERT INTO public.campaigns(id,workspace_id,subject,editor_html,channel)
+      VALUES(other_campaign,other_ws,'Other','<p>Fixture</p>','email');
+    INSERT INTO public.campaign_events(workspace_id,subscriber_id,campaign_id,email,event_type,metadata)
+      VALUES(other_ws,NULL,other_campaign,'ci-webhook@example.invalid','click','{"peer":true}');
+    UPDATE public.campaign_events SET email=' CI-WebHook@example.invalid ',subscriber_id=NULL
+      WHERE workspace_id=w AND subscriber_id=s;
+    IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+      THEN RAISE EXCEPTION 'detached matching campaign history ignored'; END IF;
+    UPDATE public.campaign_events SET subscriber_id=peer
+      WHERE workspace_id=w AND email=' CI-WebHook@example.invalid ';
+    IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+      THEN RAISE EXCEPTION 'matching address on a different contact ignored'; END IF;
+    UPDATE public.campaign_events SET subscriber_id=s,email='peer@example.invalid'
+      WHERE workspace_id=w AND subscriber_id=peer AND email=' CI-WebHook@example.invalid ';
+    IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+      THEN RAISE EXCEPTION 'conflicting campaign address ignored'; END IF;
+    UPDATE public.campaign_events SET email='CI-WebHook@example.invalid',campaign_id=other_campaign
+      WHERE workspace_id=w AND subscriber_id=s;
+    IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+      THEN RAISE EXCEPTION 'foreign campaign ignored'; END IF;
+    IF EXISTS (SELECT FROM public.gdpr_audit_events WHERE subscriber_id=s AND action='delete')
+      OR NOT EXISTS (SELECT FROM public.campaign_events WHERE subscriber_id=s AND metadata='{"private":true}' AND url IS NOT NULL)
+      THEN RAISE EXCEPTION 'review modified campaign history or claimed success'; END IF;
+    UPDATE public.campaign_events SET campaign_id='f0000000-0000-4000-8000-000000000004'
+      WHERE workspace_id=w AND subscriber_id=s;
     BEGIN
       PERFORM public.test_erase_contact(w,s,NULL);
       RAISE EXCEPTION 'expected missing actor failure';
@@ -84,6 +111,9 @@ BEGIN
       OR EXISTS (SELECT FROM public.subscribers WHERE id=s)
       OR NOT EXISTS (SELECT FROM public.gdpr_audit_events WHERE subscriber_id=s AND action='delete' AND subscriber_email IS NULL)
       THEN RAISE EXCEPTION 'incorrect linked submission erasure'; END IF;
+    IF NOT EXISTS (SELECT FROM public.campaign_events WHERE workspace_id=other_ws AND campaign_id=other_campaign
+        AND email='ci-webhook@example.invalid' AND metadata='{"peer":true}')
+      THEN RAISE EXCEPTION 'unrelated workspace history changed'; END IF;
     RAISE SQLSTATE 'Z0001' USING MESSAGE='restore fixtures';
   EXCEPTION WHEN SQLSTATE 'Z0001' THEN NULL;
   END;

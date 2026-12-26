@@ -8,6 +8,23 @@ The CI runner generates independent Vault secrets. A workspace and normalized em
 
 Rotation cannot recreate old fingerprints from a deleted address. Keep the matching historical key while any marker depends on it. Replacing a missing key with new random bytes would lose the match. Restoring the original secret and its reference is essential.
 
+## Handling a request during the pilot rehearsal
+
+Use synthetic records only. The workspace owner handles intake and a separate reviewer checks scope. Until a reviewer and recovery owner are assigned, leave real requests with the responsible operator for manual review. Do not use the legacy administrator DELETE route as a shortcut.
+
+1. Record a case reference, workspace, request type, time and assigned operator in the restricted case log. Verify the requester through an established channel and verify the operator's current workspace authority independently. An address in an incoming message alone cannot establish either. Keep raw submissions, links, credentials and message contents out of GitHub.
+2. Distinguish unsubscribe, tracking opt-out, access and erasure. Honor a verified opt-out through the existing preferences flow. Check suppression and eligibility without a test send. Do not remove a suppression record to tidy up a list.
+3. Check the contact ID, workspace and parent form or campaign together. Compare normalized addresses within that workspace. Check detached submissions, campaign history, delivery outcomes and automation activity. A matching address is a reason to investigate. Never use it alone to attach, disclose or delete a record.
+4. Stop on a mismatch, an unowned record, active delivery, uncertain provider result or incomplete inventory. Record the unresolved category and escalate for independent review. Preserve the existing data and avoid retries. Never use another workspace's records to fill a gap.
+5. Before returning any export, review free text, URLs and metadata for unrelated people and confirm a secure destination. Before claiming erasure, account separately for prior exports, providers, backup recovery, late events and any retained suppression marker. Identify who owns each follow-up and when it is due. Unknown retention periods remain open.
+6. Record the reviewed scope, evidence of verification, outstanding work and outcome. A missing contact row, successful unsubscribe or empty export alone cannot close an erasure case.
+
+### Campaign history rehearsal
+
+Run the full schema workflow in disposable CI. The retention fixture starts with a linked event, then tests a detached address, a different contact with that address, an inconsistent address and a foreign campaign. Each case must return `review` without a deletion audit. After restoring the correct link, force audit failure and then exercise the successful path. A separate workspace with the same email must stay unchanged. The runner rolls back the transaction.
+
+This exercise covers records present at review time. A webhook arriving after commit can still create new history. Production API rollback, provider retention, backup restoration and late event handling remain release gates.
+
 ## Before production
 
 1. **Restore drill.** Establish an independently recoverable copy of each key with restricted access. In a separate environment restore the database and key material together. Verify known synthetic old and new markers, outstanding confirmations and rejected imports after recovery. A fresh database connection alone does not test disaster recovery.
