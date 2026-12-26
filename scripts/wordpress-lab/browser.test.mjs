@@ -1,3 +1,4 @@
+import { wordpressConfirmation } from "../../src/lib/wordpress-confirmation";
 // Run with the isolated Vitest config in wordpress-lab.yml.
 // Chromium owns all cookies. Every hostname is intercepted before network access.
 import { test, expect, vi } from "vitest";
@@ -48,7 +49,8 @@ test("a browser can confirm once on the callback site and recover after cookie l
     const context = await browser.newContext({serviceWorkers:"block"});
     const page = await context.newPage();
     page.setDefaultTimeout(5000);
-    let proof;
+    let proof, callback, submitted;
+    let attempts = 0;
     let seenCookie;
     await context.route("**/*", async route => {
       const request = route.request();
@@ -56,7 +58,9 @@ test("a browser can confirm once on the callback site and recover after cookie l
       const headers = await request.allHeaders();
       const html = (body, extra = {}) => route.fulfill({contentType:"text/html",body,
         headers:{"cache-control":"no-store","referrer-policy":"no-referrer",...extra}});
-      if (url.href === origin + "/start") {
+      if (url.href === "https://challenges.cloudflare.com/turnstile/v0/api.js")
+        return route.fulfill({contentType:"application/javascript",body:"window.verified('fixture')"});
+      if (url.href === origin + "/api/auth/oauth/wordpress" || url.href === origin + "/start") {
         const attempt = await flow.begin();
         const state = new URL(attempt.url).searchParams.get("state");
         return html('<a href="https://provider.test/?state='+state+'">Connect</a>',
@@ -72,11 +76,17 @@ test("a browser can confirm once on the callback site and recover after cookie l
         } catch {
           return html('<a href="/start">Restart</a>');
         }
-        return html('<button>Confirm</button>');
+        callback = url.href;
+        const screen = wordpressConfirmation(proof,"test-key");
+        return route.fulfill({headers:Object.fromEntries(screen.headers),body:await screen.text()});
       }
       if (url.href === "https://frontend.test/") return html("<p>Separate site</p>");
-      if (url.href === origin + "/confirm") {
+      if (url.href === origin + "/api/auth/oauth/wordpress/confirm") {
         seenCookie = (headers.cookie || "").includes("__Host-veloce-wp=");
+        if (seenCookie) {
+          submitted = request.postData();
+          attempts++;
+        }
         const accepted = await confirmWordPressRegistration(new Request(url,{
           method:request.method(),headers,body:request.postData()
         }),origin,flow);
@@ -85,6 +95,7 @@ test("a browser can confirm once on the callback site and recover after cookie l
       return route.abort();
     });
     const click = label => page.getByText(label,{exact:true}).click();
+    await page.setViewportSize({width:360,height:740});
     await page.goto(origin + "/start");
     await click("Connect");
     await context.clearCookies();
@@ -93,33 +104,41 @@ test("a browser can confirm once on the callback site and recover after cookie l
     expect(exchanges).toBe(0);
     await click("Connect");
     await click("Return");
-    await page.getByRole("button",{name:"Confirm"}).waitFor();
+    const button = page.getByRole("button",{name:"Create workspace"});
+    await button.waitFor();
+    expect(page.url()).toBe(redirectUri);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(await page.getByText("pilot@example.invalid").count()).toBe(1);
+    const field = page.getByLabel("Workspace name");
+    await field.fill("   ");
+    expect(await button.isDisabled()).toBe(true);
+    await field.fill("  Pilot  ");
+    await page.evaluate(() => window.expired());
+    expect(await button.isDisabled()).toBe(true);
+    await page.evaluate(() => window.verified("fixture"));
     expect(proof.step).toBe("confirm-signup");
     expect(exchanges).toBe(1);
     expect(created).toBe(0);
     expect(await page.evaluate(() => document.cookie)).toBe("");
     expect(page.url()).not.toContain(proof.ticket);
-    const callback = page.url();
-    const body = {...proof,name:"Pilot",confirmed:true,turnstile_token:"fixture"};
     const other = await context.newPage();
     await other.goto("https://frontend.test/");
     await other.evaluate(async endpoint => {
       await fetch(endpoint,{method:"POST",mode:"no-cors",credentials:"include",body:"probe"});
-    },origin+"/confirm");
+    },origin+"/api/auth/oauth/wordpress/confirm");
     expect(seenCookie).toBe(false);
     expect(created).toBe(0);
-    await page.evaluate(payload => {
-      document.querySelector("button").onclick = async () => {
-        const response = await fetch("/confirm",{method:"POST",
-          headers:{"content-type":"application/json"},body:JSON.stringify(payload)});
-        document.title = (await response.json()).accepted ? "Created" : "Rejected";
-      };
-    },body);
-    await click("Confirm");
-    await page.waitForFunction(() => document.title === "Created");
+    await button.click();
+    await page.getByRole("heading",{name:"Workspace created"}).waitFor();
     expect(seenCookie).toBe(true);
-    await click("Confirm");
-    await page.waitForFunction(() => document.title === "Rejected");
+    expect(attempts).toBe(1);
+    expect(JSON.parse(submitted)).toMatchObject({name:"Pilot",confirmed:true});
+    const replay = await page.evaluate(async body => {
+      const response = await fetch("/api/auth/oauth/wordpress/confirm",{
+        method:"POST",headers:{"content-type":"application/json"},body});
+      return (await response.json()).accepted;
+    },submitted);
+    expect(replay).toBe(false);
     await page.goto(callback);
     await page.getByText("Restart").waitFor();
     expect(exchanges).toBe(1);
