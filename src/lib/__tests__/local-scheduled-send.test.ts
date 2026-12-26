@@ -13,7 +13,7 @@ vi.mock("../email/dispatcher", async (original) => ({
 }));
 vi.mock("../sms/dispatcher", () => ({ dispatchSms: vi.fn() }));
 
-test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("scheduled email survives concurrent pickup and stale recovery without redispatch", async () => {
+test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i: scheduled email survives concurrent pickup and stale recovery without redispatch", async () => {
   expect(process.env.GITHUB_ACTIONS).toBe("true");
   expect(process.env.SUPABASE_URL).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
   const db = getSupabaseClient();
@@ -37,6 +37,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("scheduled email survives concu
     .eq("id", withdrawn).throwOnError();
 
   const send = vi.mocked(dispatchEmail);
+  send.mockClear();
   send.mockImplementation(async ({ subscriberId }) => ({
     provider: "sendgrid", fallbackUsed: false, success: subscriberId === accepted,
     error: subscriberId === accepted ? undefined : { code: "FIXTURE", message: "Simulated result", retryable: subscriberId === uncertain },
@@ -57,13 +58,24 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("scheduled email survives concu
     const reports = await Promise.all(responses.map(r => r.json()));
     expect(reports.map(r => r.processed).sort()).toEqual([0, 1]);
     expect(reports.every(r => r.ok)).toBe(true);
-    expect(send.mock.calls.map(([p]) => p.subscriberId).sort()).toEqual([accepted, declined, uncertain].sort());
+
     const { data: campaign } = await db.from("campaigns").select("status,sent_count,delivery_attempt_id")
       .eq("id", id).single().throwOnError();
-    expect(campaign).toMatchObject({ status: "sending", sent_count: 1 });
+
     expect(campaign.delivery_attempt_id).toBeTruthy();
-    const { data: job } = await db.from("campaign_jobs").select("id,delivery_attempt_id,delivery_snapshot")
+    const { data: job } = await db.from("campaign_jobs").select("id,delivery_attempt_id,delivery_snapshot,total")
       .eq("campaign_id", id).single().throwOnError();
+    const { data: pickupRows } = await db.from("campaign_job_recipients")
+      .select("subscriber_id,status,claimed_at,dispatch_started_at").eq("job_id",job.id).throwOnError();
+    // Report stages without logging addresses, delivery snapshots or tokens.
+    const stages = JSON.stringify({ reports, status: campaign.status, queued: job.total,
+      recipients: pickupRows.map(row => ({ status: row.status, claimed: !!row.claimed_at,
+        reserved: !!row.dispatch_started_at })) });
+    const expected = [accepted, declined, uncertain].sort();
+    expect(job.total, stages).toBe(3);
+    expect(pickupRows.map(row => row.subscriber_id).sort(), stages).toEqual(expected);
+    expect(send.mock.calls.map(([p]) => p.subscriberId).sort(), stages).toEqual(expected);
+    expect(campaign, stages).toMatchObject({ status: "sending", sent_count: 1 });
     expect(job.delivery_attempt_id).toBe(campaign.delivery_attempt_id);
     expect(job.delivery_snapshot).toMatchObject({ sandbox: true, subject: "Local scheduled fixture" });
     expect(await reviewRequest()).toMatchObject({ total: 0, candidates: [] });
@@ -81,6 +93,9 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("scheduled email survives concu
     });
     expect(await reviewRequest()).toMatchObject({ total: 1, jobId: job.id, readOnly: true,
       candidates: [{ subscriber_id: uncertain }] });
+    // Keep this round's simulated interruption out of the next global recovery scan.
+    await db.from("campaign_jobs").update({ started_at: new Date().toISOString() })
+      .eq("id", job.id).throwOnError();
   } finally {
     vi.unstubAllEnvs();
   }
