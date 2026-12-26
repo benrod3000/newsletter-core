@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 25, 2026
 
+- Skip the provider check when sandbox status is missing. The test email endpoint already blocks this case.
+
 - Report sandbox mode without probing providers. Keep unverified keys and senders unknown. Check viewer export denial on disposable Supabase.
 
 - Provider tests now require an owner, a saved sender and an explicitly non-sandbox workspace. Use the primary campaign sender first, label Resend correctly and report provider acceptance only when the dispatcher confirms it.
