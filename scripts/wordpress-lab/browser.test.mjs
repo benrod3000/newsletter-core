@@ -1,0 +1,131 @@
+// Run with the isolated Vitest config in wordpress-lab.yml.
+// Chromium owns all cookies. Every hostname is intercepted before network access.
+import { test, expect, vi } from "vitest";
+import { chromium } from "playwright";
+import { wordpressFlow } from "../../src/lib/wordpress-flow";
+import { confirmWordPressRegistration } from "../../src/lib/wordpress-registration";
+
+vi.mock("../../src/lib/jwt", () => ({}));
+vi.mock("../../src/lib/totp", () => ({}));
+vi.mock("../../src/lib/email-sender", () => ({}));
+vi.mock("../../src/lib/demo", () => ({ isDemoAccount: () => false }));
+vi.mock("../../src/lib/client-ip", () => ({ getClientIp: () => "192.0.2.1" }));
+vi.mock("../../src/lib/disposable-emails", () => ({ isDisposableEmail: () => false }));
+vi.mock("../../src/lib/rate-limit", () => ({ rateLimit: async () => ({ allowed:true }) }));
+vi.mock("../../src/lib/turnstile", () => ({ verifyTurnstileToken: async t => t === "fixture" }));
+
+test("a browser can confirm once on the callback site and recover after cookie loss", async () => {
+  const origin = "https://backend.test";
+  const redirectUri = origin + "/api/auth/oauth/wordpress/callback";
+  const pending = new Set();
+  let created = 0;
+  let exchanges = 0;
+  const db = { async rpc(name, {op,payload}) {
+    if (name !== "wordpress_identity_action") throw Error("Unexpected RPC");
+    const key = payload.digest;
+    if (op === "begin") return { data:pending.add(key).has(key) };
+    if (op === "consume") return { data:pending.delete(key) };
+    if (op === "lookup") return { data:false };
+    if (op === "signup") {
+      const accepted = pending.delete(key);
+      if (accepted) created++;
+      return { data:accepted };
+    }
+    throw Error("Unexpected operation");
+  }};
+  const flow = wordpressFlow(db,{clientId:"123",secret:"fixture",redirectUri});
+  const browser = await chromium.launch();
+  try {
+    vi.stubGlobal("fetch", async url => {
+      if (url === "https://public-api.wordpress.com/oauth2/token") {
+        exchanges++;
+        return Response.json({access_token:"fixture",scope:"auth"});
+      }
+      if (url === "https://public-api.wordpress.com/rest/v1.1/me")
+        return Response.json({ID:42,email:"pilot@example.invalid",verified:true,email_verified:true});
+      throw Error("Unexpected network request");
+    });
+    const context = await browser.newContext({serviceWorkers:"block"});
+    const page = await context.newPage();
+    page.setDefaultTimeout(5000);
+    let proof;
+    let seenCookie;
+    await context.route("**/*", async route => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const headers = await request.allHeaders();
+      const html = (body, extra = {}) => route.fulfill({contentType:"text/html",body,
+        headers:{"cache-control":"no-store","referrer-policy":"no-referrer",...extra}});
+      if (url.href === origin + "/start") {
+        const attempt = await flow.begin();
+        const state = new URL(attempt.url).searchParams.get("state");
+        return html('<a href="https://provider.test/?state='+state+'">Connect</a>',
+          {"set-cookie":attempt.cookie});
+      }
+      if (url.origin === "https://provider.test") {
+        const state = url.searchParams.get("state");
+        return html('<a href="'+redirectUri+'?code=fixture&amp;state='+state+'">Return</a>');
+      }
+      if (url.origin + url.pathname === redirectUri) {
+        try {
+          proof = await flow.finishCallback(new Request(url,{headers}));
+        } catch {
+          return html('<a href="/start">Restart</a>');
+        }
+        return html('<button>Confirm</button>');
+      }
+      if (url.href === "https://frontend.test/") return html("<p>Separate site</p>");
+      if (url.href === origin + "/confirm") {
+        seenCookie = (headers.cookie || "").includes("__Host-veloce-wp=");
+        const accepted = await confirmWordPressRegistration(new Request(url,{
+          method:request.method(),headers,body:request.postData()
+        }),origin,flow);
+        return route.fulfill({json:{accepted}});
+      }
+      return route.abort();
+    });
+    const click = label => page.getByText(label,{exact:true}).click();
+    await page.goto(origin + "/start");
+    await click("Connect");
+    await context.clearCookies();
+    await click("Return");
+    await click("Restart");
+    expect(exchanges).toBe(0);
+    await click("Connect");
+    await click("Return");
+    await page.getByRole("button",{name:"Confirm"}).waitFor();
+    expect(proof.step).toBe("confirm-signup");
+    expect(exchanges).toBe(1);
+    expect(created).toBe(0);
+    expect(await page.evaluate(() => document.cookie)).toBe("");
+    expect(page.url()).not.toContain(proof.ticket);
+    const callback = page.url();
+    const body = {...proof,name:"Pilot",confirmed:true,turnstile_token:"fixture"};
+    const other = await context.newPage();
+    await other.goto("https://frontend.test/");
+    await other.evaluate(async endpoint => {
+      await fetch(endpoint,{method:"POST",mode:"no-cors",credentials:"include",body:"probe"});
+    },origin+"/confirm");
+    expect(seenCookie).toBe(false);
+    expect(created).toBe(0);
+    await page.evaluate(payload => {
+      document.querySelector("button").onclick = async () => {
+        const response = await fetch("/confirm",{method:"POST",
+          headers:{"content-type":"application/json"},body:JSON.stringify(payload)});
+        document.title = (await response.json()).accepted ? "Created" : "Rejected";
+      };
+    },body);
+    await click("Confirm");
+    await page.waitForFunction(() => document.title === "Created");
+    expect(seenCookie).toBe(true);
+    await click("Confirm");
+    await page.waitForFunction(() => document.title === "Rejected");
+    await page.goto(callback);
+    await page.getByText("Restart").waitFor();
+    expect(exchanges).toBe(1);
+    expect(created).toBe(1);
+  } finally {
+    vi.unstubAllGlobals();
+    await browser.close();
+  }
+},30000);
