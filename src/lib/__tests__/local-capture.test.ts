@@ -258,8 +258,25 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("Google provisions once, existi
       .select("id",{head:true,count:"exact"}).eq("name",name+"'s Workspace").throwOnError();
     expect(missingMemberCount).toBe(0);
     expect(missingOrgCount).toBe(0);
-    // Simultaneous permitted signups still converge; GitHub can return only after creation.
-    const [first, second] = await Promise.all([login(google), login(google)]);
+    const { count: missingWorkspaceCount } = await db.from("clients")
+      .select("id",{head:true,count:"exact"}).eq("name",name+"'s Workspace").throwOnError();
+    expect(missingWorkspaceCount).toBe(0);
+
+    // Whichever provider gets the address lock first, only Google can create.
+    const [first, second, concurrent] = await Promise.all([
+      login(google), login(google), github(request("state=fixture&code=concurrent")),
+    ]);
+    const mixed = new URL(concurrent.headers.get("location")!);
+    if (mixed.pathname === "/login") {
+      expect(mixed.searchParams.get("oauth_error")).toBe("github_registration_closed");
+      expect(mixed.hash).toBe("");
+    } else {
+      expect(mixed.pathname).toBe("/oauth/callback");
+      const fields = new URLSearchParams(mixed.hash.slice(1));
+      expect(fields.get("workspaceId")).toBe(first.workspace);
+      expect(fields.get("email")).toBe(email);
+      expect(fields.get("token")).toBeTruthy();
+    }
     expect(first.workspace).toBeTruthy();
     expect(second.workspace).toBe(first.workspace);
     const returning = await login(github);
