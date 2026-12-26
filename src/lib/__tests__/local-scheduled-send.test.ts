@@ -58,7 +58,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i
   const secret = randomUUID();
   vi.stubEnv("CRON_SECRET", secret);
   const cron = () => new NextRequest("http://localhost/api/admin/campaigns/process",
-    { headers: { Authorization: "Bearer " + secret } });
+    { headers: { Authorization: "Bearer " + secret, host: "newsletter.example.invalid", "x-forwarded-proto": "https" } });
   const reviewRequest = async () => {
     const req = new NextRequest("http://localhost/api/clients/" + ws + "/campaigns/" + id + "/reconciliation",
       { headers: { Authorization: "Bearer " + createClientJWT(ws, user, owner, "owner") } });
@@ -106,6 +106,38 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i
     });
     expect(await reviewRequest()).toMatchObject({ total: 1, jobId: job.id, readOnly: true,
       candidates: [{ subscriber_id: uncertain }] });
+    // Follow the actual recipient-specific one-click URL without making an HTTP request.
+    const message = send.mock.calls.find(([p]) => p.subscriberId === accepted)?.[0];
+    const link = new URL(message?.listUnsubscribe ?? "");
+    expect(link.origin).toBe("https://newsletter.example.invalid");
+    expect(link.pathname).toBe("/api/unsubscribe");
+    expect(link.searchParams.has("token")).toBe(true);
+    const { POST: unsubscribe } = await import("../../../app/api/unsubscribe/route");
+    const optOut = () => unsubscribe(new NextRequest(link, {
+      method:"POST", headers:{"Content-Type":"application/x-www-form-urlencoded"},
+      body:"List-Unsubscribe=One-Click",
+    }));
+    expect((await optOut()).status).toBe(200);
+    const readContact = async () => (await db.from("subscribers")
+      .select("suppressed,suppressed_at,suppressed_reason,consent_email_marketing,consent_analytics_tracking")
+      .eq("id",accepted).eq("workspace_id",ws).single().throwOnError()).data;
+    const removed = await readContact();
+    expect(removed).toMatchObject({suppressed:true,suppressed_reason:"unsubscribe",
+      suppressed_at:expect.any(String),consent_email_marketing:false,consent_analytics_tracking:false});
+    expect((await optOut()).status).toBe(200);
+    expect(await readContact()).toEqual(removed);
+    const after = await estimate(new NextRequest("http://localhost/audience-estimate",{headers}),params);
+    expect(await after.json()).toMatchObject({count:2,audience:"confirmed"});
+    const nextJob = randomUUID();
+    await db.from("campaign_jobs").insert({id:nextJob,workspace_id:ws,total:0}).throwOnError();
+    const {data:queued} = await db.rpc("enqueue_campaign_recipients",
+      {p_job_id:nextJob,p_workspace:ws,p_audience:"confirmed"}).throwOnError();
+    expect(queued).toBe(2);
+    const {data:next} = await db.from("campaign_job_recipients").select("subscriber_id")
+      .eq("job_id",nextJob).throwOnError();
+    expect(next.map(r=>r.subscriber_id).sort()).toEqual([declined,uncertain].sort());
+    expect(send).toHaveBeenCalledTimes(3);
+    await db.from("campaign_jobs").delete().eq("id",nextJob).throwOnError();
     // Keep this round's simulated interruption out of the next global recovery scan.
     await db.from("campaign_jobs").update({ started_at: new Date().toISOString() })
       .eq("id", job.id).throwOnError();
