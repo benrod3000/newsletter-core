@@ -30,11 +30,22 @@ BEGIN
        OR (f.workspace_id=w AND lower(btrim(f.email))=lower(btrim(contact.email))
          AND f.subscriber_id IS DISTINCT FROM s)
      )
-     OR EXISTS (SELECT FROM public.widget_events WHERE subscriber_id=s)
-     OR EXISTS (SELECT FROM public.automation_logs WHERE subscriber_id=s)
+     OR EXISTS (SELECT FROM public.widget_events e LEFT JOIN public.widgets f ON f.id=e.widget_id
+       WHERE e.subscriber_id=s AND (e.workspace_id IS DISTINCT FROM w OR f.workspace_id IS DISTINCT FROM w))
+     OR EXISTS (SELECT FROM public.automation_logs l LEFT JOIN public.automation_triggers t ON t.id=l.automation_id
+       WHERE l.subscriber_id=s AND (l.workspace_id IS DISTINCT FROM w OR t.workspace_id IS DISTINCT FROM w
+         OR l.status NOT IN ('success','failed')))
      OR EXISTS (SELECT FROM public.campaign_job_recipients WHERE subscriber_id=s)
      OR EXISTS (SELECT FROM public.campaign_events WHERE subscriber_id=s AND workspace_id IS DISTINCT FROM w)
   THEN RETURN 'review'; END IF;
+  DELETE FROM public.widget_events e USING public.widgets f
+    WHERE e.subscriber_id=s AND e.workspace_id=w AND f.id=e.widget_id AND f.workspace_id=w;
+  DELETE FROM public.automation_logs l USING public.automation_triggers t
+    WHERE l.subscriber_id=s AND l.workspace_id=w AND t.id=l.automation_id AND t.workspace_id=w
+      AND l.status IN ('success','failed');
+  IF EXISTS (SELECT FROM public.widget_events WHERE subscriber_id=s)
+    OR EXISTS (SELECT FROM public.automation_logs WHERE subscriber_id=s)
+    THEN RAISE EXCEPTION 'activity changed during erasure'; END IF;
   DELETE FROM public.widget_submissions f USING public.widgets widget
     WHERE f.widget_id=widget.id AND widget.workspace_id=w AND f.workspace_id=w
       AND f.subscriber_id=s AND lower(btrim(f.email))=lower(btrim(contact.email));
