@@ -102,3 +102,7 @@ confirm = f"SELECT ci_optout.confirm_email({w},'second@example.invalid','{token}
 race(confirm, "t", confirm, "f")
 expect(sql(f"SELECT count(*) FROM public.subscribers WHERE workspace_id={w} AND email='second@example.invalid' AND consent_email_marketing AND NOT suppressed;"), "1")
 print("Explicit email-only reconsent and simultaneous confirmation checks passed")
+
+# Disposable key rotation must also survive fresh database sessions.
+expect(sql(f"SELECT ci_optout.try_import({w},'after-rotation@example.invalid');"), "blocked")
+print("Vault rotation and historical marker checks passed")
