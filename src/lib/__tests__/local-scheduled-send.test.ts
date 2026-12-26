@@ -58,7 +58,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i
   const secret = randomUUID();
   vi.stubEnv("CRON_SECRET", secret);
   const cron = () => new NextRequest("http://localhost/api/admin/campaigns/process",
-    { headers: { Authorization: "Bearer " + secret } });
+    { headers: { Authorization: "Bearer " + secret, host: "newsletter.example.invalid", "x-forwarded-proto": "https" } });
   const reviewRequest = async () => {
     const req = new NextRequest("http://localhost/api/clients/" + ws + "/campaigns/" + id + "/reconciliation",
       { headers: { Authorization: "Bearer " + createClientJWT(ws, user, owner, "owner") } });
@@ -109,6 +109,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i
     // Follow the actual recipient-specific one-click URL without making an HTTP request.
     const message = send.mock.calls.find(([p]) => p.subscriberId === accepted)?.[0];
     const link = new URL(message?.listUnsubscribe ?? "");
+    expect(link.origin).toBe("https://newsletter.example.invalid");
     expect(link.pathname).toBe("/api/unsubscribe");
     expect(link.searchParams.has("token")).toBe(true);
     const { POST: unsubscribe } = await import("../../../app/api/unsubscribe/route");
