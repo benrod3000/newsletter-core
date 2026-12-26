@@ -36,6 +36,32 @@ BEGIN
     OR NOT EXISTS (SELECT FROM public.campaign_events WHERE subscriber_id=s AND metadata='{"private":true}')
     THEN RAISE EXCEPTION 'review should preserve linked records without claiming erasure'; END IF;
 
+  -- Keep the ordinary removal fixture intact by rolling back the successful path.
+  BEGIN
+    UPDATE public.widget_submissions SET email='CI-Webhook@example.invalid' WHERE widget_id=form_id;
+    INSERT INTO public.widget_submissions(widget_id,workspace_id,subscriber_id,email)
+      VALUES(form_id,w,NULL,'ci-webhook@example.invalid');
+    IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+      THEN RAISE EXCEPTION 'detached submission ignored'; END IF;
+    UPDATE public.widget_submissions SET email='other@example.invalid'
+      WHERE widget_id=form_id AND subscriber_id IS NULL;
+    BEGIN
+      PERFORM public.test_erase_contact(w,s,NULL);
+      RAISE EXCEPTION 'expected missing actor failure';
+    EXCEPTION WHEN not_null_violation THEN
+      IF NOT EXISTS (SELECT FROM public.widget_submissions WHERE widget_id=form_id AND subscriber_id=s AND ip_address IS NOT NULL)
+        THEN RAISE EXCEPTION 'audit failure lost submission'; END IF;
+    END;
+    IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'deleted'
+      OR EXISTS (SELECT FROM public.widget_submissions WHERE widget_id=form_id AND email='CI-Webhook@example.invalid')
+      OR NOT EXISTS (SELECT FROM public.widget_submissions WHERE widget_id=form_id AND email='other@example.invalid')
+      OR EXISTS (SELECT FROM public.subscribers WHERE id=s)
+      OR NOT EXISTS (SELECT FROM public.gdpr_audit_events WHERE subscriber_id=s AND action='delete' AND subscriber_email IS NULL)
+      THEN RAISE EXCEPTION 'incorrect linked submission erasure'; END IF;
+    RAISE SQLSTATE 'Z0001' USING MESSAGE='restore fixtures';
+  EXCEPTION WHEN SQLSTATE 'Z0001' THEN NULL;
+  END;
+
   -- Contrast ordinary removal with the guarded erasure prototype.
   INSERT INTO public.widget_events(widget_id,workspace_id,subscriber_id,event_type)
     VALUES(form_id,w,s,'submission');
