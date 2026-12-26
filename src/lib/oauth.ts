@@ -126,11 +126,12 @@ export async function findOrCreateOAuthUser(email: string, name: string): Promis
   // sign-in at the last step, after the provider round trip has succeeded.
   const safeName = (name || email.split("@")[0] || "New").trim() || "New";
 
-  // Check if user exists
-  const checkRes = await fetch(
-    `${supabaseUrl}/rest/v1/workspace_users?select=id,workspace_id,email,role,totp_enabled,is_active&email=eq.${encodeURIComponent(email.trim().toLowerCase())}&limit=2`,
-    { headers: auth }
-  );
+  // Read existing memberships or provision all three rows in one transaction.
+  const checkRes = await fetch(`${supabaseUrl}/rest/v1/rpc/resolve_verified_oauth_member`, {
+    method: "POST",
+    headers: { ...auth, "Content-Type": "application/json" },
+    body: JSON.stringify({ p_email: email.trim().toLowerCase(), p_name: safeName }),
+  });
   const existing = await checkRes.json();
 
   if (!checkRes.ok || !Array.isArray(existing)) throw new Error("Could not verify existing account");
@@ -151,47 +152,5 @@ export async function findOrCreateOAuthUser(email: string, name: string): Promis
     return { token, workspaceId: user.workspace_id, email: user.email, role: user.role };
   }
 
-  // Create new workspace + user
-  const workspaceRes = await fetch(`${supabaseUrl}/rest/v1/clients`, {
-    method: "POST",
-    headers: { ...auth, "Prefer": "return=representation" },
-    body: JSON.stringify({
-      name: `${safeName}'s Workspace`,
-      slug: `${safeName.toLowerCase().replace(/[^a-z0-9-]+/g, "-")}-${crypto.randomUUID().split("-")[0]}`,
-    }),
-  });
-  const workspace = await workspaceRes.json();
-  const workspaceId = workspace.id || workspace[0]?.id;
-
-  // Both inserts are checked before anything is built on them.
-  //
-  // These were read straight into `workspaceId ?? undefined` and carried on. A
-  // failed workspace insert therefore produced a user row with no workspace, and a
-  // failed user insert still minted a signed JWT - a session for an account that
-  // does not exist, which then fails confusingly on every subsequent request rather
-  // than at the point the sign-in actually went wrong.
-  if (!workspaceId) {
-    throw new Error(`Could not create workspace for OAuth user: ${JSON.stringify(workspace)}`);
-  }
-
-  const userRes = await fetch(`${supabaseUrl}/rest/v1/workspace_users`, {
-    method: "POST",
-    headers: { ...auth, "Prefer": "return=representation" },
-    body: JSON.stringify({
-      workspace_id: workspaceId,
-      email,
-      password_hash: `oauth:${crypto.randomUUID()}`,
-      role: "owner",
-      is_active: true,
-    }),
-  });
-  const newUser = await userRes.json();
-  const userId = newUser.id || newUser[0]?.id;
-
-  if (!userId) {
-    throw new Error(`Could not create user for OAuth sign-in: ${JSON.stringify(newUser)}`);
-  }
-
-  const token = createClientJWT(workspaceId, userId, email, "owner");
-  return { token, workspaceId, email, role: "owner" };
+  throw new Error("Could not verify existing account");
 }
