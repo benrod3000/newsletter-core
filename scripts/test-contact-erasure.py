@@ -94,3 +94,11 @@ race(f"SELECT public.test_erase_contact({w},'{target}','fixture');", "deleted",
      f"SELECT ci_optout.try_import({w},'SECOND@example.invalid');", "blocked")
 expect(sql(f"SELECT count(*) FROM public.subscribers WHERE workspace_id={w} AND lower(email)='second@example.invalid';"), "0")
 print("Normalized index serialized case-variant reimport")
+
+# Only the CI server role sees a synthetic challenge. Never print it.
+sql((root / "test-contact-reconsent.sql").read_text())
+token = sql(f"SET ROLE service_role; SELECT ci_optout.request_email({w},'second@example.invalid');")
+confirm = f"SELECT ci_optout.confirm_email({w},'second@example.invalid','{token}',true);"
+race(confirm, "t", confirm, "f")
+expect(sql(f"SELECT count(*) FROM public.subscribers WHERE workspace_id={w} AND email='second@example.invalid' AND consent_email_marketing AND NOT suppressed;"), "1")
+print("Explicit email-only reconsent and simultaneous confirmation checks passed")
