@@ -3,6 +3,8 @@ DO $$
 DECLARE
   w uuid := 'f0000000-0000-4000-8000-000000000002';
   s uuid := 'f0000000-0000-4000-8000-000000000003';
+  other_ws uuid := gen_random_uuid();
+  peer uuid := gen_random_uuid();
   form_id uuid := gen_random_uuid();
   list_key uuid := gen_random_uuid();
   actor_id uuid := gen_random_uuid();
@@ -21,13 +23,26 @@ BEGIN
     VALUES(automation_key,w,s,'{"fixture":true}');
   IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
     THEN RAISE EXCEPTION 'automation history ignored'; END IF;
-  DELETE FROM public.automation_logs WHERE automation_id=automation_key;
+  UPDATE public.automation_logs SET status='processing' WHERE automation_id=automation_key;
+  IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+    THEN RAISE EXCEPTION 'active work erased'; END IF;
+  INSERT INTO public.clients(id,org_id,name,slug)
+    SELECT other_ws,org_id,'Second workspace',other_ws::text FROM public.clients WHERE id=w;
+  UPDATE public.automation_logs SET status='success',workspace_id=other_ws WHERE automation_id=automation_key;
+  IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+    THEN RAISE EXCEPTION 'foreign automation log ignored'; END IF;
+  UPDATE public.automation_logs SET workspace_id=w WHERE automation_id=automation_key;
 
   INSERT INTO public.widget_events(widget_id,workspace_id,subscriber_id,event_type)
-    VALUES(form_id,w,s,'submission');
+    VALUES(form_id,other_ws,s,'submission');
   IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
     THEN RAISE EXCEPTION 'form event ignored'; END IF;
-  DELETE FROM public.widget_events WHERE widget_id=form_id;
+  UPDATE public.widget_events SET workspace_id=w WHERE widget_id=form_id;
+  INSERT INTO public.subscribers(id,workspace_id,email) VALUES(peer,w,'peer@example.invalid');
+  INSERT INTO public.widget_events(widget_id,workspace_id,subscriber_id,event_type)
+    VALUES(form_id,w,peer,'submission');
+  INSERT INTO public.automation_logs(automation_id,workspace_id,subscriber_id,trigger_event,status)
+    VALUES(automation_key,w,peer,'{}','success'),(automation_key,w,s,'{}','failed');
 
   INSERT INTO public.widget_submissions(widget_id,workspace_id,subscriber_id,email,ip_address,user_agent,referrer,postal_code)
     VALUES(form_id,w,s,'fixture@example.invalid','192.0.2.1','fixture','https://example.invalid','90001');
@@ -49,11 +64,19 @@ BEGIN
       PERFORM public.test_erase_contact(w,s,NULL);
       RAISE EXCEPTION 'expected missing actor failure';
     EXCEPTION WHEN not_null_violation THEN
+      IF (SELECT count(*) FROM public.automation_logs WHERE subscriber_id=s) <> 2
+        OR NOT EXISTS (SELECT FROM public.widget_events WHERE subscriber_id=s)
+        THEN RAISE EXCEPTION 'audit failure lost activity'; END IF;
       IF NOT EXISTS (SELECT FROM public.widget_submissions WHERE widget_id=form_id AND subscriber_id=s AND ip_address IS NOT NULL)
         THEN RAISE EXCEPTION 'audit failure lost submission'; END IF;
     END;
     IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'deleted'
       THEN RAISE EXCEPTION 'matched submission blocked erasure'; END IF;
+    IF EXISTS (SELECT FROM public.automation_logs WHERE automation_id=automation_key AND subscriber_id IS DISTINCT FROM peer)
+      OR EXISTS (SELECT FROM public.widget_events WHERE widget_id=form_id AND subscriber_id IS DISTINCT FROM peer)
+      OR NOT EXISTS (SELECT FROM public.automation_logs WHERE subscriber_id=peer)
+      OR NOT EXISTS (SELECT FROM public.widget_events WHERE subscriber_id=peer)
+      THEN RAISE EXCEPTION 'wrong activity erased'; END IF;
     IF EXISTS (SELECT FROM public.widget_submissions WHERE widget_id=form_id AND email='CI-Webhook@example.invalid')
       OR NOT EXISTS (SELECT FROM public.widget_submissions WHERE widget_id=form_id AND email='other@example.invalid')
       OR EXISTS (SELECT FROM public.subscribers WHERE id=s)
@@ -64,10 +87,6 @@ BEGIN
   END;
 
   -- Contrast ordinary removal with the guarded erasure prototype.
-  INSERT INTO public.widget_events(widget_id,workspace_id,subscriber_id,event_type)
-    VALUES(form_id,w,s,'submission');
-  INSERT INTO public.automation_logs(automation_id,workspace_id,subscriber_id,trigger_event)
-    VALUES(automation_key,w,s,'{"fixture":true}');
   DELETE FROM public.subscribers WHERE workspace_id=w AND id=s AND suppressed=false;
   IF NOT FOUND THEN RAISE EXCEPTION 'fixture contact not removed'; END IF;
   IF EXISTS (SELECT FROM public.subscriber_notes WHERE subscriber_id=s)
