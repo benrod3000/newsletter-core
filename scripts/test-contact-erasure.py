@@ -132,19 +132,6 @@ def restore_drill():
     snapshot = subprocess.run(docker + ["pg_dump", "-U", "postgres", "-d", "postgres",
         "--schema=ci_optout", "--exclude-table-data=ci_optout.versions", "--no-owner"],
         text=True, capture_output=True, check=True, timeout=45).stdout
-    # The snapshot is now stale. Consume the pending link on the source, then
-    # simulate a separate withdrawal recorded after the backup. No live provider.
-    if not challenge:
-        raise RuntimeError("Missing synthetic pre-backup confirmation")
-    expect(run("postgres", f"""SET ROLE service_role;
-      SELECT ci_optout.confirm_email({w},'restore-old@example.invalid','{challenge}',true);""",
-      private=True), "t")
-    sql(f"""INSERT INTO ci_optout.blocks(workspace_id,fingerprint)
-      VALUES ({w},ci_optout.tag({w},'later-optout@example.invalid'));""")
-    # Stand-in for a separately verified suppression inventory. Copy only
-    # markers. Missing rows never grant permission or delete older blocks.
-    inventory = run("postgres", """COPY (SELECT workspace_id,fingerprint
-      FROM ci_optout.blocks) TO STDOUT;""", private=True)
     # Only the two CI versions are exported. Never dump the Vault schema.
     registry = sql("COPY (SELECT generation,checksum FROM ci_optout.versions ORDER BY generation) TO STDOUT;")
     keys = run("postgres", """COPY (SELECT v.generation,d.decrypted_secret
@@ -152,6 +139,17 @@ def restore_drill():
       ORDER BY v.generation) TO STDOUT;""", private=True)
     if len(keys.splitlines()) != 2 or len(registry.splitlines()) != 2:
         raise RuntimeError("Incomplete CI key inventory")
+    # The snapshot is now stale. Consume a pending link on the source.
+    if not challenge:
+        raise RuntimeError("Missing synthetic pre-backup confirmation")
+    expect(run("postgres", f"""SET ROLE service_role;
+      SELECT ci_optout.confirm_email({w},'restore-old@example.invalid','{challenge}',true);""",
+      private=True), "t")
+    # Synthetic external ledger. The backup ends at 40, the independently
+    # known cutoff is 42. No post-snapshot blocks are read from the source.
+    workspace = w.strip("'")
+    ledger = ((41, workspace, "later-optout@example.invalid"),
+              (42, workspace, "last-optout@example.invalid"))
     run("postgres", f"CREATE DATABASE {target} OWNER postgres TEMPLATE template0;", admin=True)
     try:
         run(target, """CREATE SCHEMA IF NOT EXISTS extensions;
@@ -208,24 +206,42 @@ COMMIT;""", private=True)
         later = f"""SELECT count(*) FROM ci_optout.blocks WHERE workspace_id={w}
           AND fingerprint=ANY(ci_optout.tags({w},'later-optout@example.invalid'));"""
         expect(run(target, later), "0")
-        def reconcile():
+        def reconcile(rows):
+            # For fixed synthetic addresses only. Transfer rows as COPY data.
+            if tuple(row[0] for row in rows) != tuple(range(41, 43)):
+                return False
+            if any(scope != workspace or not address.endswith("@example.invalid")
+                   or any(c in address for c in "\t\n\r\\")
+                   for _, scope, address in rows):
+                return False
+            data = "\n".join(scope + "\t" + addr for _, scope, addr in rows)
             run(target, """BEGIN;
-CREATE TEMP TABLE pending(workspace_id uuid NOT NULL,fingerprint bytea NOT NULL) ON COMMIT DROP;
+CREATE TEMP TABLE pending(workspace_id uuid NOT NULL,address text NOT NULL) ON COMMIT DROP;
 COPY pending FROM STDIN;
-""" + inventory + """
+""" + data + """
 \\.
 INSERT INTO ci_optout.blocks(workspace_id,fingerprint)
-  SELECT workspace_id,fingerprint FROM pending ON CONFLICT DO NOTHING;
+  SELECT workspace_id,ci_optout.tag(workspace_id,address) FROM pending ON CONFLICT DO NOTHING;
 COMMIT;""", private=True)
-        reconcile()
-        reconcile()
+            return True
+
+        before_replay = run(target, "SELECT count(*) FROM ci_optout.blocks;")
+        for invalid in ((), ledger[:1], ledger[1:], ledger[::-1], (ledger[0], ledger[0]),
+                        (ledger[0], (42, "unknown", ledger[1][2]))):
+            expect(reconcile(invalid), False)
+            expect(run(target, "SELECT count(*) FROM ci_optout.blocks;"), before_replay)
+        expect(reconcile(ledger), True)
+        expect(reconcile(ledger), True)
         expect(run(target, later), "1")
+        expect(int(run(target, "SELECT count(*) FROM ci_optout.blocks;")), int(before_replay) + 2)
         def imported(address):
             return run(target, f"SET ROLE service_role; SELECT ci_optout.try_import({w},'{address}');")
         expect(imported("RESTORE-OLD@example.invalid"), "blocked")
         expect(imported("after-rotation@example.invalid"), "blocked")
         expect(imported("allowed@example.invalid"), "inserted")
         expect(imported("LATER-OPTOUT@example.invalid"), "blocked")
+        expect(imported("last-optout@example.invalid"), "blocked")
+        print("Independent synthetic ledger passed: incomplete, duplicate, out-of-order and wrong-scope batches refused")
         def confirm_from_restore(token):
             return f"SET ROLE service_role; SELECT ci_optout.confirm_email({w},'restore-old@example.invalid','{token}',true);"
         expect(run(target, confirm_from_restore(challenge), private=True), "f")
