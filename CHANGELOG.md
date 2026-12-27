@@ -4,7 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 27, 2026
 
-- Pause permanent erasure in the legacy admin screen and endpoint until the verified request and atomic deletion procedure is ready. A blocked request changes no records. Contact exports and ordinary workspace removal are unchanged.
+- Pause permanent erasure in the legacy admin screen and endpoint until the verified request and atomic deletion procedure is ready. A blocked request changes no records. Ordinary workspace removal is unchanged.
+- Withhold legacy individual contact downloads when the audit write cannot be confirmed. Leave email addresses out of the suggested JSON filename.
 
 ## December 26, 2026
 

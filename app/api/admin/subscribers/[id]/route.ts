@@ -36,13 +36,7 @@ async function logGdprAuditEvent({
       x_real_ip: req.headers.get("x-real-ip"),
     },
   });
-  if (error) {
-    console.error("Failed to log GDPR audit event", {
-      action,
-      subscriberId,
-      error: error.message,
-    });
-  }
+  return !error;
 }
 
 export async function GET(
@@ -92,7 +86,7 @@ export async function GET(
     return NextResponse.json({ error: "Export exceeds synchronous download limit; contact support for a complete export" }, { status: 413 });
   }
 
-  await logGdprAuditEvent({
+  const recorded = await logGdprAuditEvent({
     req,
     action: "export",
     subscriberId: subscriber.id,
@@ -100,7 +94,14 @@ export async function GET(
     clientId: subscriber.workspace_id,
     adminUsername: admin.username,
     adminRole: admin.role,
-  });
+  }).catch(() => false);
+  if (!recorded) {
+    console.error("Admin subscriber export blocked because audit storage did not confirm the write");
+    return NextResponse.json(
+      { error: "Could not confirm the export audit record. No file was returned." },
+      { status: 503, headers: { "Cache-Control": "no-store" } }
+    );
+  }
 
   return new NextResponse(json, { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
 }

@@ -61,7 +61,11 @@ function query(service: boolean) {
       maybeSingle: () => { const r = result(); return { data: state.found ? r.data?.[0] ?? null : null, error: r.error }; },
       single: () => { const r = result(); return { data: r.data?.[0] ?? null, error: r.error }; },
       then: (resolve: (value: ReturnType<typeof result>) => unknown) => Promise.resolve(result()).then(resolve),
-      insert: () => { state.writes++; return { error: null }; },
+      insert: () => {
+        state.writes++;
+        if (state.fail === "audit_disconnect") throw new Error("synthetic disconnect");
+        return { error: table === state.fail ? { message: "synthetic failure" } : null };
+      },
     };
     return q;
   };
@@ -167,6 +171,16 @@ describe("contact privacy downloads", () => {
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "Export failed; no partial export returned" });
     expect(state.writes).toBe(0);
+  });
+  it.each(["gdpr_audit_events", "audit_disconnect"])("withholds the file on %s", async failure => {
+    state.fail = failure;
+    const res = await adminExport();
+    expect(state.writes).toBe(1);
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(await res.json()).toEqual({
+      error: "Could not confirm the export audit record. No file was returned.",
+    });
   });
   it("walks beyond the database row ceiling", async () => {
     state.eventCount = 1001;

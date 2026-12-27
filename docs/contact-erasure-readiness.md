@@ -19,6 +19,17 @@ Use synthetic records only. The workspace owner handles intake and a separate re
 5. Before returning any export, review free text, URLs and metadata for unrelated people and confirm a secure destination. Before claiming erasure, account separately for prior exports, providers, backup recovery, late events and any retained suppression marker. Identify who owns each follow-up and when it is due. Unknown retention periods remain open.
 6. Record the reviewed scope, evidence of verification, outstanding work and outcome. A missing contact row, successful unsubscribe or empty export alone cannot close an erasure case.
 
+### Rehearsal for a request that covers two things
+
+A fan writes, “Take me off the Los Angeles show list and delete everything you have about me.” Think of the guest list and the box office receipts. Crossing a name off the list leaves the receipts in the box office.
+
+After verification, record two outcomes under one case reference.
+
+- **Email permission.** Clarify whether the fan means one list or all marketing. For a verified unsubscribe, use the existing preferences flow and check eligibility without sending a message. Removing one list membership alone cannot establish a global opt-out.
+- **Erasure.** Leave this part open. If the admin endpoint returns 409, nothing was erased and no review ticket was created by that call. Assign the case to a reviewer, record the next check-in and account for detached history, providers and backups.
+
+If an authorized owner also needs the legacy contact download, an unconfirmed audit write returns 503 without a file. Check the audit history before retrying. A lost connection can hide a successful write. A successful download covers the contact and linked campaign events only. Review the contents before sharing and keep the file out of the case log.
+
 ### Campaign history rehearsal
 
 Run the full schema workflow in disposable CI. The retention fixture starts with a linked event, then tests a detached address, a different contact with that address, an inconsistent address and a foreign campaign. Each case must return `review` without a deletion audit. After restoring the correct link, force audit failure and then exercise the successful path. A separate workspace with the same email must stay unchanged. The runner rolls back the transaction.
