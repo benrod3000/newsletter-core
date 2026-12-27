@@ -365,3 +365,39 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("pilot: form signup, CSV import
     .eq("campaign_id", campaign.id).throwOnError();
   expect(count).toBe(0);
 }, 30000);
+
+test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a filtered union across pages using broadcast consent", async () => {
+  expect(process.env.GITHUB_ACTIONS).toBe("true");
+  expect(process.env.SUPABASE_URL).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
+  const { GET: contacts } = await import("../../../app/api/clients/[workspaceId]/subscribers/route");
+  const db = getSupabaseClient();
+  const org = randomUUID(), ws = randomUUID(), user = randomUUID();
+  const owner = user+"@example.invalid";
+  await db.from("organizations").insert({id:org,name:"Local map"}).throwOnError();
+  await db.from("clients").insert({id:ws,org_id:org,name:"Tour",slug:ws,sandbox_mode:true}).throwOnError();
+  await db.from("workspace_users").insert({id:user,workspace_id:ws,email:owner,password_hash:"disabled",
+    role:"owner",is_active:true}).throwOnError();
+  const common = {workspace_id:ws,latitude:34.0522,longitude:-118.2437,
+    confirmed:true,consent_email_marketing:true,suppressed:false,consented_at:new Date().toISOString()};
+  await db.from("subscribers").insert([
+    {...common,email:"fan1@example.invalid"}, {...common,email:"fan2@example.invalid"},
+    {...common,email:"fan3@example.invalid",suppressed:true,consent_email_marketing:false},
+    {...common,email:"fan4@example.invalid",consent_email_marketing:false},
+    {...common,email:"different@example.invalid"},
+    {...common,email:"fan5@example.invalid",latitude:40.7,longitude:-74}
+  ]).throwOnError();
+  const token = createClientJWT(ws,user,owner,"owner");
+  async function read(query:string) {
+    const url = "http://localhost/api/clients/"+ws+"/subscribers?areas=34.0522,-118.2437,25;34.05,-118.25,10&limit=1&"+query;
+    const result = await contacts(new NextRequest(url,{headers:{Authorization:"Bearer "+token}}),
+      {params:Promise.resolve({workspaceId:ws})});
+    expect(result.status).toBe(200);
+    return result.json();
+  }
+  const filtered = await read("search=fan&include_email_reach=1&offset=1");
+  expect(filtered.subscribers).toHaveLength(1);
+  expect(filtered).toMatchObject({total:4,email_eligible:2});
+  expect(await read("search=fan3&include_email_reach=1")).toMatchObject({total:1,email_eligible:0});
+  expect(await read("search=absent&include_email_reach=1")).toMatchObject({total:0,email_eligible:0});
+  expect(await read("search=fan")).not.toHaveProperty("email_eligible");
+},30000);
