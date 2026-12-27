@@ -459,9 +459,29 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a fil
     geo: { country: null, regions: [], cities: [], center_lat: null, center_lng: null, radius_km: null },
   });
   expect(job.queued).toBe(1);
-  const { data: eligible } = await db.from("subscribers").select("id").eq("workspace_id", ws)
+  const { data: eligible } = await db.from("subscribers").select("id,unsubscribe_token").eq("workspace_id", ws)
     .eq("email", "fan2@example.invalid").single().throwOnError();
   const { data: recipients } = await db.from("campaign_job_recipients").select("subscriber_id")
     .eq("job_id", job.jobId).throwOnError();
   expect(recipients).toEqual([{ subscriber_id: eligible.id }]);
+
+  // The last eligible subscriber unsubscribes after queue creation but before
+  // worker pickup. Repeated pickup must never return this address.
+  const { POST: unsubscribe } = await import("../../../app/api/unsubscribe/route");
+  const link = "http://localhost/api/unsubscribe?token=" + eligible.unsubscribe_token;
+  const result = await unsubscribe(new NextRequest(link, {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: "List-Unsubscribe=One-Click",
+  }));
+  expect(result.status).toBe(200);
+  const claim = async () => (await db.rpc("claim_campaign_recipients", {
+    p_job_id: job.jobId, p_limit: 100, p_channel: "email",
+  }).throwOnError()).data;
+  expect(await claim()).toEqual([]);
+  expect(await claim()).toEqual([]);
+  const { data: retired } = await db.from("campaign_job_recipients")
+    .select("subscriber_id,status,dispatch_started_at").eq("job_id", job.jobId).throwOnError();
+  expect(retired).toEqual([{ subscriber_id: eligible.id, status: "failed", dispatch_started_at: null }]);
+  expect(await read("search=fan&include_email_reach=1")).toMatchObject({ total: 5, email_eligible: 0 });
+  await checkEstimate(0);
 },30000);
