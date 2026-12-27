@@ -86,22 +86,25 @@ describe("legacy contact permissions", () => {
     expect((await remove()).status).toBe(403);
     expect(state.calls).toHaveLength(0);
   });
-  it.each([[true, true], [false, false], [true, false]])(
-    "preserves the contact before redaction with suppression %s and consent %s",
+  it.each([[true, true], [false, false], [true, false], [false, true]])(
+    "blocks permanent erasure without lookup, suppression %s and consent %s",
     async (suppressed, consent) => {
       state.suppressed = suppressed;
       state.consent = consent;
-      expect((await remove()).status).toBe(409);
-      expect(state.calls.map(c => c.table)).toEqual(["subscribers"]);
+      const response = await remove();
+      expect(response.status).toBe(409);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(await response.json()).toMatchObject({ code: "ERASURE_REVIEW_REQUIRED" });
+      expect(state.calls).toHaveLength(0);
       expect(state.writes).toBe(0);
     }
   );
-  it("limits scoped owners to their workspace on both routes", async () => {
+  it("limits scoped exports and does not look up foreign targets on erasure", async () => {
     state.scope = OTHER;
     expect((await adminExport()).status).toBe(404);
-    expect((await remove()).status).toBe(404);
+    expect((await remove()).status).toBe(409);
     expect(state.calls.map(c => [c.table, c.filters])).toEqual(
-      Array(2).fill(["subscribers", { id: SUB, workspace_id: OTHER }])
+      [["subscribers", { id: SUB, workspace_id: OTHER }]]
     );
     expect(state.writes).toBe(0);
   });

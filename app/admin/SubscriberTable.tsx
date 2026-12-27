@@ -227,29 +227,6 @@ export default function SubscriberTable({ subscribers }: { subscribers: Subscrib
     }
   }
 
-  async function deleteSubscriber(subscriber: Subscriber) {
-    const confirmed = window.confirm(`Permanently delete ${subscriber.email}? This cannot be undone.`);
-    if (!confirmed) return;
-
-    setWorkingSubscriberId(subscriber.id);
-    try {
-      const res = await fetch(`/api/admin/subscribers/${encodeURIComponent(subscriber.id)}`, { method: "DELETE" });
-      const data = await res.json();
-      if (!res.ok) {
-        setActionFeedback(data.error ?? "Could not delete subscriber.");
-        return;
-      }
-
-      setActionFeedback(`Deleted ${subscriber.email}`);
-      window.setTimeout(() => window.location.reload(), 500);
-    } catch {
-      setActionFeedback("Could not delete subscriber.");
-    } finally {
-      setWorkingSubscriberId(null);
-      window.setTimeout(() => setActionFeedback(""), 2500);
-    }
-  }
-
   return (
     <section className="rounded-lg border border-zinc-800 bg-zinc-900/60 p-4 sm:p-5">
       <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
@@ -258,6 +235,10 @@ export default function SubscriberTable({ subscribers }: { subscribers: Subscrib
           <h2 className="mt-1 text-lg font-semibold text-white">Audience list</h2>
           <p className="mt-1 text-sm text-zinc-500">Filter, inspect attribution, and export subscriber data.</p>
           <p className="mt-1 text-xs text-zinc-600">{claimedCount} subscribers have claimed a digital good.</p>
+          <p className="mt-2 max-w-xl text-xs text-amber-300">
+            Permanent erasure is on hold. Route verified privacy requests to the responsible operator for review.
+            Export data is a partial record, not a complete privacy response.
+          </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
@@ -461,14 +442,6 @@ export default function SubscriberTable({ subscribers }: { subscribers: Subscrib
                 >
                   Export data
                 </button>
-                <button
-                  type="button"
-                  disabled={workingSubscriberId === s.id}
-                  onClick={() => deleteSubscriber(s)}
-                  className="rounded-md border border-red-900/80 px-2.5 py-1 text-xs text-red-300 hover:border-red-700 disabled:opacity-60"
-                >
-                  Delete
-                </button>
                 <a
                   href={`mailto:${encodeURIComponent(s.email)}`}
                   className="rounded-md border border-zinc-700 px-2.5 py-1 text-xs text-zinc-300 hover:border-zinc-500"
@@ -581,14 +554,6 @@ export default function SubscriberTable({ subscribers }: { subscribers: Subscrib
                         className="rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:border-zinc-500 disabled:opacity-60"
                       >
                         Export
-                      </button>
-                      <button
-                        type="button"
-                        disabled={workingSubscriberId === s.id}
-                        onClick={() => deleteSubscriber(s)}
-                        className="rounded border border-red-900/80 px-2 py-1 text-xs text-red-300 hover:border-red-700 disabled:opacity-60"
-                      >
-                        Delete
                       </button>
                     </div>
                   </td>

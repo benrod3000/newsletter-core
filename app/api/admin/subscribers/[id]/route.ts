@@ -15,7 +15,7 @@ async function logGdprAuditEvent({
   adminRole,
 }: {
   req: NextRequest;
-  action: "export" | "delete";
+  action: "export";
   subscriberId: string;
   subscriberEmail: string | null;
   clientId: string | null;
@@ -118,64 +118,12 @@ export async function DELETE(
     return NextResponse.json({ error: "Invalid subscriber ID." }, { status: 422 });
   }
 
-  const supabase = getSupabaseClient();
-  let subscriberQuery = supabase.from("subscribers").select("id, workspace_id, suppressed, consent_email_marketing").eq("id", id);
-  if (admin.clientId) subscriberQuery = subscriberQuery.eq("workspace_id", admin.clientId);
-
-  const { data: subscriber, error: subscriberError } = await subscriberQuery.single();
-  if (subscriberError || !subscriber || !subscriber.workspace_id) {
-    return NextResponse.json({ error: "Subscriber not found." }, { status: 404 });
-  }
-
-  // CSV imports preserve an opt-out only while the matching row survives.
-  if (subscriber.suppressed !== false || subscriber.consent_email_marketing !== true) {
-    return NextResponse.json({ error: "Suppression or missing email consent requires review before deletion." }, { status: 409 });
-  }
-
-  const { error: eventUpdateError } = await supabase
-    .from("campaign_events")
-    .update({
-      email: "deleted@redacted.local",
-      url: null,
-      metadata: {
-        gdpr_erased: true,
-        gdpr_erased_at: new Date().toISOString(),
-        gdpr_erased_by: admin.username,
-      },
-    })
-    .eq("subscriber_id", id)
-    .eq("workspace_id", subscriber.workspace_id);
-
-  if (eventUpdateError) {
-    return NextResponse.json({ error: "Failed to sanitize subscriber events." }, { status: 500 });
-  }
-
-  const { data: removed, error: deleteError } = await supabase
-    .from("subscribers")
-    .delete()
-    .eq("id", id)
-    .eq("workspace_id", subscriber.workspace_id)
-    .eq("suppressed", false)
-    .eq("consent_email_marketing", true)
-    .select("id");
-
-  if (deleteError) {
-    return NextResponse.json({ error: "Failed to delete subscriber." }, { status: 500 });
-  }
-
-  if (!removed?.length) {
-    return NextResponse.json({ error: "Subscriber changed or no longer exists." }, { status: 409 });
-  }
-
-  await logGdprAuditEvent({
-    req,
-    action: "delete",
-    subscriberId: subscriber.id,
-    subscriberEmail: null,
-    clientId: subscriber.workspace_id,
-    adminUsername: admin.username,
-    adminRole: admin.role,
-  });
-
-  return NextResponse.json({ ok: true, deletedSubscriberId: id });
+  // The production erasure transaction and retention policy are not approved.
+  // An authenticated request (or a consented contact) is not enough to safely
+  // erase history. Do not look up the contact, redact events, or record success.
+  // Return the same result for every well-formed ID, including foreign IDs.
+  return NextResponse.json({
+    error: "Permanent erasure requires a verified privacy request and operator review. No records were changed.",
+    code: "ERASURE_REVIEW_REQUIRED",
+  }, { status: 409, headers: { "Cache-Control": "no-store" } });
 }

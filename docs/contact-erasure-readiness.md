@@ -10,7 +10,7 @@ Rotation cannot recreate old fingerprints from a deleted address. Keep the match
 
 ## Handling a request during the pilot rehearsal
 
-Use synthetic records only. The workspace owner handles intake and a separate reviewer checks scope. Until a reviewer and recovery owner are assigned, leave real requests with the responsible operator for manual review. Do not use the legacy administrator DELETE route as a shortcut.
+Use synthetic records only. The workspace owner handles intake and a separate reviewer checks scope. Until a reviewer and recovery owner are assigned, leave real requests with the responsible operator for manual review. Do not use the legacy administrator DELETE route as a shortcut. The release candidate blocks every valid owner DELETE with a generic 409, without a contact lookup, mutation, or deletion audit. Ordinary workspace contact removal and verified opt-outs remain separate. A blocked request must remain open until the operator addresses it; it is not evidence of erasure.
 
 1. Record a case reference, workspace, request type, time and assigned operator in the restricted case log. Verify the requester through an established channel and verify the operator's current workspace authority independently. An address in an incoming message alone cannot establish either. Keep raw submissions, links, credentials and message contents out of GitHub.
 2. Distinguish unsubscribe, tracking opt-out, access and erasure. Honor a verified opt-out through the existing preferences flow. Check suppression and eligibility without a test send. Do not remove a suppression record to tidy up a list.

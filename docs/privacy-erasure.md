@@ -1,6 +1,6 @@
 # Privacy erasure release gate
 
-The legacy administrator DELETE endpoint is not yet an atomic erasure workflow.
+The legacy administrator DELETE endpoint is not an atomic erasure workflow. The release candidate returns ERASURE_REVIEW_REQUIRED (HTTP 409) without touching records.
 Do not treat the current draft as a complete compliance solution.
 
 ## Release decision on December 24, 2026
@@ -10,7 +10,7 @@ Hold the production erasure workflow. The passing CI prototype uses synthetic da
 | Acceptance criterion | Evidence and remaining work |
 | --- | --- |
 | 1. Workspace isolation | Scoped-owner handler tests and disposable cross-workspace denial pass. Recheck after wiring the RPC. |
-| 2. Audit failure | Database rollback passes. The legacy route still writes separately. |
+| 2. Audit failure | Database rollback passes. The legacy route previously wrote separately; the gate now blocks it before database access. |
 | 3. Active sends | Both enqueue lock orders pass. Existing delivery rows require review. Verify every other writer and provider reconciliation before adoption. |
 | 4. Repeated deletion | One audit on retry in the prototype. Verify the API response after integration. |
 | 5. Retention | Open. Approve record categories, expiry, provider handling and historical audit cleanup before removing anything. |
@@ -49,7 +49,7 @@ Retention periods, legal basis for minimal suppression identifiers, provider-sid
 
 ## Download boundary (release candidate)
 
-Both download routes require owner access. Legacy export and deletion require an owner and honor any signed workspace restriction. Unscoped global owners retain access across workspaces. The workspace owner download covers linked contact records only; the legacy admin download covers contact and campaign events only. Neither is a complete subject-access response. Explicit column selections exclude confirmation and unsubscribe tokens; unreviewed event URLs/metadata and full referrer/landing URLs are omitted because they may contain unrelated identifiers or secrets. Known network geography is projected from JSON; raw subject IP and user agent remain in this authorized export. Notes and other entered text may contain third-party information and still require review before forwarding. A separately verified, scoped process is needed to locate detached rows, review excluded fields and other records, resolve changed addresses and produce a complete response when appropriate. Do not match detached records by unverified email alone. Legacy deletion now requires an unsuppressed contact with affirmative email consent, checked before event redaction and again at deletion. A concurrent withdrawal can still leave events redacted without a deletion. The transaction prototype below remains separate.
+Both download routes require owner access. Legacy export requires an owner and honors any signed workspace restriction; legacy erasure is blocked for every owner even when scoped. Unscoped global owners retain access across workspaces. The workspace owner download covers linked contact records only; the legacy admin download covers contact and campaign events only. Neither is a complete subject-access response. Explicit column selections exclude confirmation and unsubscribe tokens; unreviewed event URLs/metadata and full referrer/landing URLs are omitted because they may contain unrelated identifiers or secrets. Known network geography is projected from JSON; raw subject IP and user agent remain in this authorized export. Notes and other entered text may contain third-party information and still require review before forwarding. A separately verified, scoped process is needed to locate detached rows, review excluded fields and other records, resolve changed addresses and produce a complete response when appropriate. Do not match detached records by unverified email alone. Previously, legacy deletion required an unsuppressed contact with affirmative email consent. A concurrent withdrawal or failed audit could still leave partial changes. This candidate removes the non-atomic write path and hides the destructive control; ordinary workspace contact removal is unchanged. The transaction prototype below remains separate. A 409 is not completion of a privacy request. Follow the verified intake and operator review in contact-erasure-readiness.md.
 
 ## Reimport boundary
 

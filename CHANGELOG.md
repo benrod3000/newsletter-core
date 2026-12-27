@@ -2,6 +2,10 @@
 
 The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
 
+## December 27, 2026
+
+- Pause permanent erasure in the legacy admin screen and endpoint until the verified request and atomic deletion procedure is ready. A blocked request changes no records. Contact exports and ordinary workspace removal are unchanged.
+
 ## December 26, 2026
 
 - List email previews and new delivery queues now require confirmed subscribers with email permission. Pending contacts stay on the list. SMS rules are unchanged.
