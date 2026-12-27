@@ -4,7 +4,7 @@ import { withWorkspace } from "@/lib/with-workspace";
 import { logError } from "@/lib/logger";
 import { logAudit, extractRequestMeta, AUDIT_ACTIONS } from "@/lib/audit-log";
 import { quoteFilterValue } from "@/lib/postgrest";
-import { parseGeoAreas, fetchSubscribersInAreas } from "@/lib/geo-areas";
+import { parseGeoAreas, fetchSubscribersInAreas, countEmailRecipientsInAreas } from "@/lib/geo-areas";
 import { parseCoordinateFilter, matchesCoordinateFilter, applyCoordinateFilter } from "@/lib/contact-coordinate-filter";
 import { parseContactStatus, matchesContactStatus, applyContactStatus } from "@/lib/contact-status-filter";
 import { toE164 } from "@/lib/phone";
@@ -83,9 +83,25 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
       return true;
     });
 
+    // Only the applied map receipt needs this. Do not repeat the audience query
+    // for every batch when someone saves or exports a list.
+    const includeReach = url.searchParams.get("include_email_reach") === "1";
+    let email_eligible: number | null = null;
+    if (includeReach) {
+      try {
+        const ids = new Set(filtered.map(row => row.id));
+        const reachable = await countEmailRecipientsInAreas(ctx.workspaceId, areas, ids);
+        if (Number.isSafeInteger(reachable) && reachable >= 0 && reachable <= filtered.length) {
+          email_eligible = reachable;
+        }
+      } catch (err) {
+        logError(err, { route: "clients.subscribers.selection-reach", workspaceId: ctx.workspaceId });
+      }
+    }
     return NextResponse.json(
-      { subscribers: filtered.slice(offset, offset + limit), total: filtered.length, limit, offset, coordinate_source: source },
-      { status: 200 }
+      { subscribers: filtered.slice(offset, offset + limit), total: filtered.length, limit, offset,
+        coordinate_source: source, ...(includeReach ? { email_eligible } : {}) },
+      { status: 200, headers: { "Cache-Control": "private, no-store" } }
     );
   }
 

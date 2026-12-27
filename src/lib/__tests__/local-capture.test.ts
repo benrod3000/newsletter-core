@@ -365,3 +365,163 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("pilot: form signup, CSV import
     .eq("campaign_id", campaign.id).throwOnError();
   expect(count).toBe(0);
 }, 30000);
+
+test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a filtered union across pages using broadcast consent", async () => {
+  expect(process.env.GITHUB_ACTIONS).toBe("true");
+  expect(process.env.SUPABASE_URL).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
+  const { GET: contacts } = await import("../../../app/api/clients/[workspaceId]/subscribers/route");
+  const db = getSupabaseClient();
+  const org = randomUUID(), ws = randomUUID(), user = randomUUID();
+  const owner = user+"@example.invalid";
+  await db.from("organizations").insert({id:org,name:"Local map"}).throwOnError();
+  await db.from("clients").insert({id:ws,org_id:org,name:"Tour",slug:ws,sandbox_mode:true}).throwOnError();
+  await db.from("workspace_users").insert({id:user,workspace_id:ws,email:owner,password_hash:"disabled",
+    role:"owner",is_active:true}).throwOnError();
+  const common = {workspace_id:ws,latitude:34.0522,longitude:-118.2437,
+    confirmed:true,consent_email_marketing:true,suppressed:false,consented_at:new Date().toISOString()};
+  await db.from("subscribers").insert([
+    {...common,email:"fan1@example.invalid"}, {...common,email:"fan2@example.invalid"},
+    {...common,email:"fan3@example.invalid",suppressed:true,consent_email_marketing:false},
+    {...common,email:"fan4@example.invalid",consent_email_marketing:false},
+    {...common,email:"fan6@example.invalid",confirmed:false},
+    {...common,email:"different@example.invalid"},
+    {...common,email:"fan5@example.invalid",latitude:40.7,longitude:-74}
+  ]).throwOnError();
+  const token = createClientJWT(ws,user,owner,"owner");
+  async function read(query:string) {
+    const url = "http://localhost/api/clients/"+ws+"/subscribers?areas=34.0522,-118.2437,25;34.05,-118.25,10&limit=1&"+query;
+    const result = await contacts(new NextRequest(url,{headers:{Authorization:"Bearer "+token}}),
+      {params:Promise.resolve({workspaceId:ws})});
+    expect(result.status).toBe(200);
+    return result.json();
+  }
+  const filtered = await read("search=fan&include_email_reach=1&offset=1");
+  expect(filtered.subscribers).toHaveLength(1);
+  expect(filtered).toMatchObject({total:5,email_eligible:2});
+  expect(await read("search=fan3&include_email_reach=1")).toMatchObject({total:1,email_eligible:0});
+  expect(await read("search=absent&include_email_reach=1")).toMatchObject({total:0,email_eligible:0});
+  expect(await read("search=fan")).not.toHaveProperty("email_eligible");
+
+  const lists = await import("../../../app/api/clients/[workspaceId]/subscriber-lists/route");
+  const members = await import("../../../app/api/clients/[workspaceId]/subscriber-lists/[id]/members/route");
+  const campaigns = await import("../../../app/api/clients/[workspaceId]/campaigns/route");
+  const { GET: estimate } = await import("../../../app/api/clients/[workspaceId]/campaigns/[id]/audience-estimate/route");
+  const request = (path: string, body?: object) => new NextRequest("http://localhost/api/clients/" + ws + path, {
+    method: body ? "POST" : "GET",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const params = { params: Promise.resolve({ workspaceId: ws }) };
+  const byId = (id: string) => ({ params: Promise.resolve({ workspaceId: ws, id }) });
+  const ids: string[] = [];
+  for (let offset = 0; offset < filtered.total; offset++) {
+    const page = await read("search=fan&offset=" + offset);
+    ids.push(page.subscribers[0].id);
+  }
+  expect(new Set(ids).size).toBe(5);
+  const saved = await lists.POST(request("/subscriber-lists", { name: "LA fans" }), params);
+  expect(saved.status).toBe(201);
+  const list = await saved.json();
+  const added = await members.POST(request("/subscriber-lists/" + list.id + "/members",
+    { subscriber_ids: ids }), byId(list.id));
+  expect(added.status).toBe(200);
+  expect(await added.json()).toMatchObject({ ok: true, added: 5 });
+  const refreshed = await lists.GET(request("/subscriber-lists"), params);
+  expect(await refreshed.json()).toMatchObject({ lists: [{ id: list.id, name: "LA fans" }] });
+
+  const audience = "list:" + list.id;
+  const created = await campaigns.POST(request("/campaigns", {
+    title: "LA dates", subject: "LA dates", audience, editor_html: "<p>Los Angeles dates</p>",
+  }), params);
+  expect(created.status).toBe(201);
+  const campaign = await created.json();
+  expect(campaign).toMatchObject({ audience, status: "draft", sent_count: 0 });
+  async function checkEstimate(count: number) {
+    const review = await estimate(request("/campaigns/" + campaign.id + "/audience-estimate"), byId(campaign.id));
+    expect(review.status).toBe(200);
+    expect(await review.json()).toMatchObject({ count, audience, filters: { list_id: list.id } });
+  }
+  await checkEstimate(filtered.email_eligible);
+
+  // A second tab saves a different audience after the editor tested this list.
+  // Use the actual review issuer without contacting an email provider.
+  const { issueReviewReceipt } = await import("../broadcast-review");
+  const { PATCH } = await import("../../../app/api/clients/[workspaceId]/campaigns/[id]/route");
+  const { POST: send } = await import("../../../app/api/clients/[workspaceId]/campaigns/[id]/send/route");
+  const path = "/campaigns/" + campaign.id;
+  const patch = (body: object) => PATCH(new NextRequest("http://localhost/api/clients/" + ws + path, {
+    method: "PATCH", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }), byId(campaign.id));
+  const receipt = (revision: string) => issueReviewReceipt({
+    workspaceId: ws, userId: user, campaignId: campaign.id, revision,
+  });
+  const currentDraft = async () => (await db.from("campaigns")
+    .select("updated_at,status,audience,scheduled_for").eq("id", campaign.id).single().throwOnError()).data;
+  const beforeEdit = await currentDraft();
+  const stale = receipt(beforeEdit.updated_at);
+  expect((await patch({ audience: "confirmed" })).status).toBe(200);
+  const edited = await currentDraft();
+  expect(edited.updated_at).not.toBe(beforeEdit.updated_at);
+  const schedule = (review_receipt: string) => patch({ schedule_now: true, review_receipt,
+    schedule_for: new Date(Date.now() + 86400000).toISOString() });
+  const rejected = await send(request(path + "/send", { review_receipt: stale }), byId(campaign.id));
+  expect(rejected.status).toBe(409);
+  expect((await rejected.json()).error).toContain("out of date");
+  const blocked = await schedule(stale);
+  expect(blocked.status).toBe(409);
+  expect((await blocked.json()).error).toContain("out of date");
+  expect(await currentDraft()).toEqual(edited);
+
+  // Restoring the same list still requires a new review.
+  expect((await patch({ audience })).status).toBe(200);
+  expect((await schedule(stale)).status).toBe(409);
+  const restored = await currentDraft();
+  expect((await schedule(receipt(restored.updated_at))).status).toBe(200);
+  expect(await currentDraft()).toMatchObject({ audience, status: "scheduled" });
+  expect((await patch({ unschedule: true })).status).toBe(200);
+  expect(await currentDraft()).toMatchObject({ audience, status: "draft", scheduled_for: null });
+
+  await db.from("subscribers").update({ consent_email_marketing: false })
+    .eq("workspace_id", ws).eq("email", "fan1@example.invalid").throwOnError();
+  expect(await read("search=fan&include_email_reach=1")).toMatchObject({ total: 5, email_eligible: 1 });
+  await checkEstimate(1);
+  const { count } = await db.from("campaign_jobs").select("id", { head: true, count: "exact" })
+    .eq("campaign_id", campaign.id).throwOnError();
+  expect(count).toBe(0);
+
+  // Inspect the disposable queue only. Never drain it or contact a provider.
+  const { enqueueCampaignJob, parseAudience } = await import("../send-queue");
+  expect(() => parseAudience("list:")).toThrow();
+  expect(parseAudience(audience, "sms")).toEqual({ audience: "all", listId: list.id });
+  const job = await enqueueCampaignJob({
+    workspaceId: ws, campaignId: campaign.id, audience: campaign.audience,
+    geo: { country: null, regions: [], cities: [], center_lat: null, center_lng: null, radius_km: null },
+  });
+  expect(job.queued).toBe(1);
+  const { data: eligible } = await db.from("subscribers").select("id,unsubscribe_token").eq("workspace_id", ws)
+    .eq("email", "fan2@example.invalid").single().throwOnError();
+  const { data: recipients } = await db.from("campaign_job_recipients").select("subscriber_id")
+    .eq("job_id", job.jobId).throwOnError();
+  expect(recipients).toEqual([{ subscriber_id: eligible.id }]);
+
+  // The last eligible subscriber unsubscribes after queue creation but before
+  // worker pickup. Repeated pickup must never return this address.
+  const { POST: unsubscribe } = await import("../../../app/api/unsubscribe/route");
+  const link = "http://localhost/api/unsubscribe?token=" + eligible.unsubscribe_token;
+  const result = await unsubscribe(new NextRequest(link, {
+    method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: "List-Unsubscribe=One-Click",
+  }));
+  expect(result.status).toBe(200);
+  const claim = async () => (await db.rpc("claim_campaign_recipients", {
+    p_job_id: job.jobId, p_limit: 100, p_channel: "email",
+  }).throwOnError()).data;
+  expect(await claim()).toEqual([]);
+  expect(await claim()).toEqual([]);
+  const { data: retired } = await db.from("campaign_job_recipients")
+    .select("subscriber_id,status,dispatch_started_at").eq("job_id", job.jobId).throwOnError();
+  expect(retired).toEqual([{ subscriber_id: eligible.id, status: "failed", dispatch_started_at: null }]);
+  expect(await read("search=fan&include_email_reach=1")).toMatchObject({ total: 5, email_eligible: 0 });
+  await checkEstimate(0);
+},30000);
