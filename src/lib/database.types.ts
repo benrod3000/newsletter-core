@@ -1537,6 +1537,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      save_click_list: {
+        Args: { p_actor: string; p_campaign: string; p_list: string; p_members: Json; p_name: string; p_workspace: string }
+        Returns: number
+      }
       form_link_counts: {
         Args: { p_workspace: string; p_start: string | null; p_end: string }
         Returns: Json
