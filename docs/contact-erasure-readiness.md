@@ -10,7 +10,7 @@ Rotation cannot recreate old fingerprints from a deleted address. Keep the match
 
 ## Handling a request during the pilot rehearsal
 
-Use synthetic records only. The workspace owner handles intake and a separate reviewer checks scope. Until a reviewer and recovery owner are assigned, leave real requests with the responsible operator for manual review. Do not use the legacy administrator DELETE route as a shortcut.
+Use synthetic records only. The workspace owner handles intake and a separate reviewer checks scope. Until a reviewer and recovery owner are assigned, leave real requests with the responsible operator for manual review. Do not use the legacy administrator DELETE route as a shortcut. The release candidate blocks every valid owner DELETE with a generic 409, without a contact lookup, mutation, or deletion audit. Ordinary workspace contact removal and verified opt-outs remain separate. A blocked request must remain open until the operator addresses it; it is not evidence of erasure.
 
 1. Record a case reference, workspace, request type, time and assigned operator in the restricted case log. Verify the requester through an established channel and verify the operator's current workspace authority independently. An address in an incoming message alone cannot establish either. Keep raw submissions, links, credentials and message contents out of GitHub.
 2. Distinguish unsubscribe, tracking opt-out, access and erasure. Honor a verified opt-out through the existing preferences flow. Check suppression and eligibility without a test send. Do not remove a suppression record to tidy up a list.
@@ -18,6 +18,17 @@ Use synthetic records only. The workspace owner handles intake and a separate re
 4. Stop on a mismatch, an unowned record, active delivery, uncertain provider result or incomplete inventory. Record the unresolved category and escalate for independent review. Preserve the existing data and avoid retries. Never use another workspace's records to fill a gap.
 5. Before returning any export, review free text, URLs and metadata for unrelated people and confirm a secure destination. Before claiming erasure, account separately for prior exports, providers, backup recovery, late events and any retained suppression marker. Identify who owns each follow-up and when it is due. Unknown retention periods remain open.
 6. Record the reviewed scope, evidence of verification, outstanding work and outcome. A missing contact row, successful unsubscribe or empty export alone cannot close an erasure case.
+
+### Rehearsal for a request that covers two things
+
+A fan writes, “Take me off the Los Angeles show list and delete everything you have about me.” Think of the guest list and the box office receipts. Crossing a name off the list leaves the receipts in the box office.
+
+After verification, record two outcomes under one case reference.
+
+- **Email permission.** Clarify whether the fan means one list or all marketing. For a verified unsubscribe, use the existing preferences flow and check eligibility without sending a message. Removing one list membership alone cannot establish a global opt-out.
+- **Erasure.** Leave this part open. If the admin endpoint returns 409, nothing was erased and no review ticket was created by that call. Assign the case to a reviewer, record the next check-in and account for detached history, providers and backups.
+
+If an authorized owner also needs the legacy contact download, an unconfirmed audit write returns 503 without a file. Check the audit history before retrying. A lost connection can hide a successful write. A successful download covers the contact and linked campaign events only. Review the contents before sharing and keep the file out of the case log.
 
 ### Campaign history rehearsal
 

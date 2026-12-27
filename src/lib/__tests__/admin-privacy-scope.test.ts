@@ -25,4 +25,19 @@ describe("legacy admin privacy authorization", () => {
     expect((await DELETE(req, params)).status).toBe(403);
     expect(db).not.toHaveBeenCalled();
   });
+  it.each([null, "workspace"])("blocks owner erasure even with scope %s and no database access", async clientId => {
+    context.mockReturnValue({ username: "test", role: "owner", clientId });
+    db.mockImplementation(() => { throw new Error("Deletion must not access storage"); });
+    const first = await DELETE(req, params);
+    const second = await DELETE(req, params);
+    expect(first.status).toBe(409);
+    expect(second.status).toBe(409);
+    expect(await first.json()).toEqual(await second.json());
+    expect(db).not.toHaveBeenCalled();
+  });
+  it("rejects an invalid target before any database access", async () => {
+    context.mockReturnValue({ username: "test", role: "owner", clientId: null });
+    expect((await DELETE(req, { params: Promise.resolve({ id: "not-a-uuid" }) })).status).toBe(422);
+    expect(db).not.toHaveBeenCalled();
+  });
 });

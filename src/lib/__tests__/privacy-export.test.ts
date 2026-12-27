@@ -61,7 +61,11 @@ function query(service: boolean) {
       maybeSingle: () => { const r = result(); return { data: state.found ? r.data?.[0] ?? null : null, error: r.error }; },
       single: () => { const r = result(); return { data: r.data?.[0] ?? null, error: r.error }; },
       then: (resolve: (value: ReturnType<typeof result>) => unknown) => Promise.resolve(result()).then(resolve),
-      insert: () => { state.writes++; return { error: null }; },
+      insert: () => {
+        state.writes++;
+        if (state.fail === "audit_disconnect") throw new Error("synthetic disconnect");
+        return { error: table === state.fail ? { message: "synthetic failure" } : null };
+      },
     };
     return q;
   };
@@ -86,22 +90,25 @@ describe("legacy contact permissions", () => {
     expect((await remove()).status).toBe(403);
     expect(state.calls).toHaveLength(0);
   });
-  it.each([[true, true], [false, false], [true, false]])(
-    "preserves the contact before redaction with suppression %s and consent %s",
+  it.each([[true, true], [false, false], [true, false], [false, true]])(
+    "blocks permanent erasure without lookup, suppression %s and consent %s",
     async (suppressed, consent) => {
       state.suppressed = suppressed;
       state.consent = consent;
-      expect((await remove()).status).toBe(409);
-      expect(state.calls.map(c => c.table)).toEqual(["subscribers"]);
+      const response = await remove();
+      expect(response.status).toBe(409);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(await response.json()).toMatchObject({ code: "ERASURE_REVIEW_REQUIRED" });
+      expect(state.calls).toHaveLength(0);
       expect(state.writes).toBe(0);
     }
   );
-  it("limits scoped owners to their workspace on both routes", async () => {
+  it("limits scoped exports and does not look up foreign targets on erasure", async () => {
     state.scope = OTHER;
     expect((await adminExport()).status).toBe(404);
-    expect((await remove()).status).toBe(404);
+    expect((await remove()).status).toBe(409);
     expect(state.calls.map(c => [c.table, c.filters])).toEqual(
-      Array(2).fill(["subscribers", { id: SUB, workspace_id: OTHER }])
+      [["subscribers", { id: SUB, workspace_id: OTHER }]]
     );
     expect(state.writes).toBe(0);
   });
@@ -164,6 +171,16 @@ describe("contact privacy downloads", () => {
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "Export failed; no partial export returned" });
     expect(state.writes).toBe(0);
+  });
+  it.each(["gdpr_audit_events", "audit_disconnect"])("withholds the file on %s", async failure => {
+    state.fail = failure;
+    const res = await adminExport();
+    expect(state.writes).toBe(1);
+    expect(res.status).toBe(503);
+    expect(res.headers.get("Cache-Control")).toBe("no-store");
+    expect(await res.json()).toEqual({
+      error: "Could not confirm the export audit record. No file was returned.",
+    });
   });
   it("walks beyond the database row ceiling", async () => {
     state.eventCount = 1001;
