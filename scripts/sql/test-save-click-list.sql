@@ -15,17 +15,17 @@ SELECT workspace_id,id,'f0000000-0000-4000-8000-000000000004',email,'click','htt
 FROM public.subscribers WHERE id='f0000000-0000-4000-8000-000000000003';
 
 
-create function pg_temp.reject_fixture_membership() returns trigger language plpgsql as $
+create function pg_temp.reject_fixture_membership() returns trigger language plpgsql as $$
 begin
  if current_setting('ci.fail_member',true) = 'yes' then
    raise exception 'Simulated write failure' using errcode='ZX001';
  end if;
  return new;
-end $;
+end $$;
 create trigger fail_fixture before insert on public.subscriber_list_memberships
  for each row execute function pg_temp.reject_fixture_membership();
 
-do $
+do $$
 declare
  w uuid := 'f0000000-0000-4000-8000-000000000002';
  s uuid := 'f0000000-0000-4000-8000-000000000003';
