@@ -15,7 +15,17 @@ SELECT workspace_id,id,'f0000000-0000-4000-8000-000000000004',email,'click','htt
 FROM public.subscribers WHERE id='f0000000-0000-4000-8000-000000000003';
 
 
-do $$
+create function pg_temp.reject_fixture_membership() returns trigger language plpgsql as $
+begin
+ if current_setting('ci.fail_member',true) = 'yes' then
+   raise exception 'Simulated write failure' using errcode='ZX001';
+ end if;
+ return new;
+end $;
+create trigger fail_fixture before insert on public.subscriber_list_memberships
+ for each row execute function pg_temp.reject_fixture_membership();
+
+do $
 declare
  w uuid := 'f0000000-0000-4000-8000-000000000002';
  s uuid := 'f0000000-0000-4000-8000-000000000003';
@@ -43,6 +53,13 @@ begin
  if public.save_click_list(w,a,c,l,'Test',members) <> 0 then raise exception 'Tracking withdrawal accepted'; end if;
  if exists(select from public.subscriber_lists where id=l) then raise exception 'Partial list'; end if;
  update public.subscribers set consent_analytics_tracking=true where id=s;
+ perform set_config('ci.fail_member','yes',true);
+ begin
+   perform public.save_click_list(w,a,c,l,'Test',members);
+   raise exception 'Missing simulated failure';
+ exception when sqlstate 'ZX001' then null; end;
+ perform set_config('ci.fail_member','no',true);
+ if exists(select from public.subscriber_lists where id=l) then raise exception 'List survived failed membership'; end if;
  if public.save_click_list(w,a,c,l,'Test',members) <> 1 then raise exception 'Valid save failed'; end if;
  begin
    perform public.save_click_list(w,a,c,l,'Second',members);

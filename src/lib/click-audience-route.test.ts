@@ -54,3 +54,14 @@ it("binds a review to its actor and refuses supplied membership", async () => {
   expect(saved.response.status).toBe(201);
   expect(rpc).toHaveBeenCalledWith("save_click_list",expect.objectContaining({p_list:receipt.split(".")[0],p_name:"Test",p_members:{a:"fan@example.invalid"}}));
 });
+
+it("expires the receipt before any writes, even with identical membership", async () => {
+  rpc.mockClear();
+  vi.useFakeTimers();
+  try {
+    const {receipt} = await (await run()).response.json();
+    vi.advanceTimersByTime(600001);
+    expect((await run(false,{name:"Expired",receipt})).response.status).toBe(409);
+    expect(rpc).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
+});
