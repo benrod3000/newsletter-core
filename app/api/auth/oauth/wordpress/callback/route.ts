@@ -1,5 +1,8 @@
-// Routing rehearsal only. Never exchange a code or issue a session here.
-export function GET(request: Request) {
+import { finishCheck } from "@/lib/wordpress-preview";
+
+// Production and the cancellation rehearsal never exchange provider codes.
+export async function GET(request: Request) {
+  if (process.env.WORDPRESS_CHECK_ENABLED === "true") return finishCheck(request);
   const { origin, searchParams } = new URL(request.url);
   const enabled = process.env.WORDPRESS_LINK_PREFLIGHT === "true"
     && origin === process.env.WORDPRESS_LINK_ORIGIN
