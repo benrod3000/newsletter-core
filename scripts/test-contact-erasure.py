@@ -132,6 +132,19 @@ def restore_drill():
     snapshot = subprocess.run(docker + ["pg_dump", "-U", "postgres", "-d", "postgres",
         "--schema=ci_optout", "--exclude-table-data=ci_optout.versions", "--no-owner"],
         text=True, capture_output=True, check=True, timeout=45).stdout
+    # The snapshot is now stale. Consume the pending link on the source, then
+    # simulate a separate withdrawal recorded after the backup. No live provider.
+    if not challenge:
+        raise RuntimeError("Missing synthetic pre-backup confirmation")
+    expect(run("postgres", f"""SET ROLE service_role;
+      SELECT ci_optout.confirm_email({w},'restore-old@example.invalid','{challenge}',true);""",
+      private=True), "t")
+    sql(f"""INSERT INTO ci_optout.blocks(workspace_id,fingerprint)
+      VALUES ({w},ci_optout.tag({w},'later-optout@example.invalid'));""")
+    # Stand-in for a separately verified suppression inventory. Copy only
+    # markers. Missing rows never grant permission or delete older blocks.
+    inventory = run("postgres", """COPY (SELECT workspace_id,fingerprint
+      FROM ci_optout.blocks) TO STDOUT;""", private=True)
     # Only the two CI versions are exported. Never dump the Vault schema.
     registry = sql("COPY (SELECT generation,checksum FROM ci_optout.versions ORDER BY generation) TO STDOUT;")
     keys = run("postgres", """COPY (SELECT v.generation,d.decrypted_secret
@@ -157,6 +170,11 @@ def restore_drill():
           consent_version text, consent_text text, UNIQUE(workspace_id,email));
           GRANT SELECT,INSERT ON public.subscribers TO service_role;""")
         run(target, snapshot + "\n" + trigger + ";")
+        # Quarantine the restored copy before making any service-role requests.
+        expect(run(target, "SELECT count(*) > 0 FROM ci_optout.blocks WHERE challenge IS NOT NULL;"), "t")
+        run(target, """UPDATE ci_optout.blocks SET challenge=NULL,expires_at=NULL
+          WHERE challenge IS NOT NULL OR expires_at IS NOT NULL;""")
+        expect(run(target, "SELECT count(*) FROM ci_optout.blocks WHERE challenge IS NOT NULL OR expires_at IS NOT NULL;"), "0")
         def unavailable():
             run(target, f"""SET ROLE service_role;
             DO $$ BEGIN
@@ -187,16 +205,41 @@ COMMIT;""", private=True)
         hydrate(keys.splitlines()[1])
         unavailable()
         hydrate(keys.splitlines()[0])
+        later = f"""SELECT count(*) FROM ci_optout.blocks WHERE workspace_id={w}
+          AND fingerprint=ANY(ci_optout.tags({w},'later-optout@example.invalid'));"""
+        expect(run(target, later), "0")
+        def reconcile():
+            run(target, """BEGIN;
+CREATE TEMP TABLE pending(workspace_id uuid NOT NULL,fingerprint bytea NOT NULL) ON COMMIT DROP;
+COPY pending FROM STDIN;
+""" + inventory + """
+\\.
+INSERT INTO ci_optout.blocks(workspace_id,fingerprint)
+  SELECT workspace_id,fingerprint FROM pending ON CONFLICT DO NOTHING;
+COMMIT;""", private=True)
+        reconcile()
+        reconcile()
+        expect(run(target, later), "1")
         def imported(address):
             return run(target, f"SET ROLE service_role; SELECT ci_optout.try_import({w},'{address}');")
         expect(imported("RESTORE-OLD@example.invalid"), "blocked")
         expect(imported("after-rotation@example.invalid"), "blocked")
         expect(imported("allowed@example.invalid"), "inserted")
-        action = f"SET ROLE service_role; SELECT ci_optout.confirm_email({w},'restore-old@example.invalid','{challenge}',true);"
+        expect(imported("LATER-OPTOUT@example.invalid"), "blocked")
+        def confirm_from_restore(token):
+            return f"SET ROLE service_role; SELECT ci_optout.confirm_email({w},'restore-old@example.invalid','{token}',true);"
+        expect(run(target, confirm_from_restore(challenge), private=True), "f")
+        expect(imported("restore-old@example.invalid"), "blocked")
+        fresh = run(target, f"SET ROLE service_role; SELECT ci_optout.request_email({w},'restore-old@example.invalid');", private=True)
+        if not fresh or fresh == challenge:
+            raise RuntimeError("Expected a fresh recovery confirmation")
+        expect(run(target, confirm_from_restore(challenge), private=True), "f")
+        action = confirm_from_restore(fresh)
         expect(run(target, action, private=True), "t")
         expect(run(target, action, private=True), "f")
         expect(imported("after-rotation@example.invalid"), "blocked")
-        print("Separate database restore passed: missing keys, historical and current blocks, one-use confirmation")
+        expect(imported("later-optout@example.invalid"), "blocked")
+        print("Separate database restore passed: missing keys, historical and current blocks, late opt-out, stale links rejected, fresh one-use confirmation")
     finally:
         run("postgres", f"DROP DATABASE {target};", admin=True)
 
