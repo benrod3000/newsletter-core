@@ -67,5 +67,17 @@ begin
  exception when unique_violation then null; end;
  if (select count(*) from public.subscriber_list_memberships where list_id=l and subscriber_id=s) <> 1
  then raise exception 'Wrong membership'; end if;
+ insert into public.subscriber_lists(id,workspace_id,name) values(t,w,'Ordinary');
+ insert into public.subscriber_list_memberships(workspace_id,list_id,subscriber_id) values(w,t,s);
+ if public.count_campaign_recipients(w,'confirmed',l) <> 1 then raise exception 'Before withdrawal'; end if;
+ update public.subscribers set consent_analytics_tracking=false where id=s;
+ if public.count_campaign_recipients(w,'confirmed',l) <> 0 or public.count_campaign_recipients(w,'confirmed',t) <> 1
+ then raise exception 'Tracking-only withdrawal changed wrong audience'; end if;
+ update public.subscribers set consent_analytics_tracking=true where id=s;
+ if public.count_campaign_recipients(w,'confirmed',l) <> 0 then raise exception 'Old click restored'; end if;
+ begin
+   insert into public.subscriber_list_memberships(workspace_id,list_id,subscriber_id) values(w,l,s);
+   raise exception 'Manual re-add accepted';
+ exception when check_violation then null; end;
 end $$;
 rollback;

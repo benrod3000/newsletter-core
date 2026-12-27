@@ -1,3 +1,37 @@
+-- Lists derived from tracking need stricter lifetime rules than ordinary lists.
+alter table public.subscriber_lists add column click_derived boolean not null default false;
+
+create function public.prune_click_memberships() returns trigger
+language plpgsql security definer set search_path = pg_catalog as $$
+begin
+  delete from public.subscriber_list_memberships m using public.subscriber_lists l
+  where m.subscriber_id=old.id and m.workspace_id=old.workspace_id
+    and l.id=m.list_id and l.workspace_id=old.workspace_id and l.click_derived;
+  return new;
+end $$;
+revoke all on function public.prune_click_memberships() from public,anon,authenticated;
+create trigger prune_click_memberships after update of consent_analytics_tracking,
+  consent_email_marketing,confirmed,suppressed,email on public.subscribers
+  for each row when (new.consent_analytics_tracking is not true
+    or new.consent_email_marketing is not true or new.confirmed is not true
+    or new.suppressed is not false or new.email is distinct from old.email)
+  execute function public.prune_click_memberships();
+
+-- The initial membership is written before the list is sealed in the same
+-- transaction. Removing a member is allowed. Adding one requires a fresh list.
+create function public.guard_click_memberships() returns trigger
+language plpgsql security invoker set search_path = pg_catalog as $$
+begin
+  if exists (select 1 from public.subscriber_lists where id=new.list_id
+      and workspace_id=new.workspace_id and click_derived) then
+    raise exception 'Create a fresh click review' using errcode='23514';
+  end if;
+  return new;
+end $$;
+revoke all on function public.guard_click_memberships() from public,anon,authenticated;
+create trigger guard_click_memberships before insert or update of list_id,subscriber_id
+  on public.subscriber_list_memberships for each row execute function public.guard_click_memberships();
+
 -- Only the server may submit a reviewed membership set. Recheck the actor,
 -- broadcast and current contacts in the same transaction as both inserts.
 create function public.save_click_list(p_workspace uuid, p_actor uuid, p_campaign uuid,
@@ -43,6 +77,8 @@ begin
     select p_workspace,p_list,k::uuid from jsonb_object_keys(actual) as keys(k);
   if (select count(*) from public.subscriber_list_memberships where list_id=p_list and workspace_id=p_workspace) <> n
     then raise exception 'Incomplete membership'; end if;
+  update public.subscriber_lists set click_derived=true where id=p_list and workspace_id=p_workspace;
+  if not found then raise exception 'Could not seal click list'; end if;
   return n;
 end $$;
 revoke all on function public.save_click_list(uuid,uuid,uuid,uuid,text,jsonb) from public,anon,authenticated;

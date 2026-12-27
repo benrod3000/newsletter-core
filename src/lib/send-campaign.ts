@@ -200,6 +200,16 @@ export async function sendCampaignBlast(
     throw new Error("An SMS campaign needs a message body");
   }
 
+  let clickListId: string | null = null;
+  if (audience.startsWith("list:")) {
+    const { data: list, error } = await supabase.from("subscriber_lists")
+      .select("id,click_derived").eq("workspace_id", workspaceId).eq("id", audience.slice(5)).maybeSingle();
+    if (error || !list || typeof list.click_derived !== "boolean") throw new Error("Cannot verify list origin");
+    if (list.click_derived) {
+      if (channel !== "email") throw new Error("Click lists are email only");
+      clickListId = list.id;
+    }
+  }
   const { jobId, queued } = await enqueueCampaignJob({
     workspaceId,
     campaignId,
@@ -268,10 +278,11 @@ export async function sendCampaignBlast(
   }
   const { fromEmail, fromName, dispatchConfig, branding } = sender;
 
-  const snapshot = { subject: params.subject, message: params.message, messageHtml: params.messageHtml, messageCss: params.messageCss, baseUrl: params.baseUrl, fromEmail, fromName, branding, provider: dispatchConfig.provider, configFingerprint: deliveryConfigFingerprint(dispatchConfig), smsFingerprint: smsSender ? deliveryConfigFingerprint(smsSender.smsConfig) : null, sandbox: dispatchConfig.sandbox === true, smsBody: params.smsBody ?? null, smsFrom: smsSender?.smsFrom ?? null };
+  const snapshot = { clickListId, subject: params.subject, message: params.message, messageHtml: params.messageHtml, messageCss: params.messageCss, baseUrl: params.baseUrl, fromEmail, fromName, branding, provider: dispatchConfig.provider, configFingerprint: deliveryConfigFingerprint(dispatchConfig), smsFingerprint: smsSender ? deliveryConfigFingerprint(smsSender.smsConfig) : null, sandbox: dispatchConfig.sandbox === true, smsBody: params.smsBody ?? null, smsFrom: smsSender?.smsFrom ?? null };
   const { error: snapshotError } = await supabase.from("campaign_jobs").update({ delivery_snapshot: JSON.parse(JSON.stringify(snapshot)) }).eq("id", jobId).is("delivery_snapshot", null);
   if (snapshotError) throw new Error("Could not persist delivery snapshot");
   const result = await drainCampaignJob({
+    clickListId,
     jobId,
     workspaceId,
     campaignId,

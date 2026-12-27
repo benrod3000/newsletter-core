@@ -904,6 +904,7 @@ export type Database = {
       }
       subscriber_lists: {
         Row: {
+          click_derived: boolean
           created_at: string
           description: string | null
           id: string
@@ -913,6 +914,7 @@ export type Database = {
           workspace_id: string
         }
         Insert: {
+          click_derived?: boolean
           created_at?: string
           description?: string | null
           id?: string
@@ -922,6 +924,7 @@ export type Database = {
           workspace_id: string
         }
         Update: {
+          click_derived?: boolean
           created_at?: string
           description?: string | null
           id?: string

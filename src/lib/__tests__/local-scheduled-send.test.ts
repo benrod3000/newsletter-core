@@ -13,7 +13,7 @@ vi.mock("../email/dispatcher", async (original) => ({
 }));
 vi.mock("../sms/dispatcher", () => ({ dispatchSms: vi.fn() }));
 
-test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i: scheduled email survives concurrent pickup and stale recovery without redispatch", async () => {
+test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i: scheduled email survives concurrent pickup and stale recovery without redispatch", async round => {
   expect(process.env.GITHUB_ACTIONS).toBe("true");
   expect(process.env.SUPABASE_URL).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
   const db = getSupabaseClient();
@@ -36,6 +36,19 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i
   await db.from("subscribers").update({ suppressed: true, consent_email_marketing: false })
     .eq("id", withdrawn).throwOnError();
 
+  const clickList = randomUUID();
+  if (round === 5) {
+    const source = randomUUID();
+    await db.from("campaigns").insert({id:source,workspace_id:ws,subject:"Source",editor_html:"<p>Source</p>",channel:"email",status:"sent",last_sent_at:old}).throwOnError();
+    const ids = [accepted,declined,uncertain];
+    await db.from("subscribers").update({consent_analytics_tracking:true}).eq("workspace_id",ws).throwOnError();
+    await db.from("campaign_events").insert(ids.map(key => ({subscriber_id:key,workspace_id:ws,campaign_id:source,
+      email:key+"@example.invalid",event_type:"click",url:"https://example.invalid/tour"}))).throwOnError();
+    const {data:added} = await db.rpc("save_click_list",{p_workspace:ws,p_actor:user,p_campaign:source,p_list:clickList,
+      p_name:"Scheduled click fixture",p_members:Object.fromEntries(ids.map(key=>[key,key+"@example.invalid"]))}).throwOnError();
+    expect(added).toBe(3);
+    await db.from("campaigns").update({audience:"list:"+clickList}).eq("id",id).throwOnError();
+  }
   const send = vi.mocked(dispatchEmail);
   send.mockClear();
   send.mockImplementation(async ({ subscriberId }) => ({
@@ -48,7 +61,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i
   const headers = {Authorization:"Bearer " + createClientJWT(ws,user,owner,"owner"),"Content-Type":"application/json"};
   const preview = await estimate(new NextRequest("http://localhost/audience-estimate",{headers}),params);
   expect(preview.status).toBe(200);
-  expect(await preview.json()).toMatchObject({count:3,audience:"confirmed"});
+  expect(await preview.json()).toMatchObject({count:3,audience:round === 5 ? "list:"+clickList : "confirmed"});
   const blocked = await testEmail(new NextRequest("http://localhost/test",{
     method:"POST",headers,body:JSON.stringify({email:owner})
   }),params);
@@ -127,7 +140,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i
     expect((await optOut()).status).toBe(200);
     expect(await readContact()).toEqual(removed);
     const after = await estimate(new NextRequest("http://localhost/audience-estimate",{headers}),params);
-    expect(await after.json()).toMatchObject({count:2,audience:"confirmed"});
+    expect(await after.json()).toMatchObject({count:2,audience:round === 5 ? "list:"+clickList : "confirmed"});
     const nextJob = randomUUID();
     await db.from("campaign_jobs").insert({id:nextJob,workspace_id:ws,total:0}).throwOnError();
     const {data:queued} = await db.rpc("enqueue_campaign_recipients",

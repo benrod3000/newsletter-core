@@ -10,9 +10,11 @@ const rpc = vi.fn();
 const failureIds = vi.fn();
 let reserved = false;
 let consent = true;
+let tracking = true;
+let stillMember = true;
 const updates: Array<Record<string, unknown>> = [];
 
-function makeQueryBuilder() {
+function makeQueryBuilder(table: string) {
   let fence = false;
   const builder: Record<string, unknown> = {};
   builder.update = (values: Record<string, unknown>) => {
@@ -30,7 +32,8 @@ function makeQueryBuilder() {
   builder.select = () => builder;
   builder.maybeSingle = async () => {
     if (fence) { if (reserved) return { data: null, error: null }; reserved = true; return { data: { subscriber_id: 'a' }, error: null }; }
-    return { data: { suppressed: false, consent_email_marketing: consent, email: 'a@example.com' }, error: null };
+    if (table === "subscriber_list_memberships") return { data: stillMember ? { subscriber_id: "a" } : null, error: null };
+    return { data: { confirmed: true, consent_analytics_tracking: tracking, suppressed: false, consent_email_marketing: consent, email: 'a@example.com' }, error: null };
   };
   builder.then = (resolve: (v: unknown) => void) => resolve({ data: null, error: null });
   return builder;
@@ -38,7 +41,7 @@ function makeQueryBuilder() {
 
 vi.mock("@/lib/supabase", () => ({
   getSupabaseClient: () => ({
-    from: () => makeQueryBuilder(),
+    from: (table: string) => makeQueryBuilder(table),
     rpc: (name: string, args: Record<string, unknown>) => rpc(name, args),
   }),
 }));
@@ -81,6 +84,8 @@ beforeEach(() => {
   updates.length = 0;
   reserved = false;
   consent = true;
+  tracking = true;
+  stillMember = true;
 });
 
 describe("drainCampaignJob", () => {
@@ -244,4 +249,33 @@ describe("provider uncertainty after a queued email is claimed", () => {
       expect(result.remaining).toBe(accepted || rejected ? 0 : 1);
     });
   }
+});
+
+describe("consent after click-list enqueue", () => {
+  it.each(["withdrawn", "removed", "lost on retry", "ordinary"] as const)("checks %s", async scenario => {
+    const { drainCampaignJob } = await import("../send-queue");
+    const { dispatchEmail } = await import("../email/dispatcher");
+    const send = vi.mocked(dispatchEmail);
+    tracking = scenario !== "withdrawn" && scenario !== "ordinary";
+    stillMember = scenario !== "removed";
+    let first = true;
+    rpc.mockImplementation(async name => {
+      if (name === "claim_campaign_recipients" && first) {
+        first = false;
+        return { data: [recipient("a")], error: null };
+      }
+      if (name === "campaign_job_progress") return {data:[{pending:0,sent:0,failed:0}],error:null};
+      return {data:[],error:null};
+    });
+    if (scenario === "lost on retry") send.mockImplementationOnce(async () => {
+      tracking = false;
+      return {success:false,provider:"resend",fallbackUsed:false,error:{code:"TIMEOUT",message:"unknown",retryable:true}};
+    });
+    await drainCampaignJob(baseParams({
+      clickListId: scenario === "ordinary" ? null : "reviewed",
+      dispatchConfig:{provider:"resend",credentials:{},sandbox:false},
+    }));
+    expect(send).toHaveBeenCalledTimes(["ordinary","lost on retry"].includes(scenario) ? 1 : 0);
+    if (scenario === "lost on retry") expect(failureIds).not.toHaveBeenCalled();
+  });
 });

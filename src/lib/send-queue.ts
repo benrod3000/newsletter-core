@@ -95,6 +95,7 @@ export interface EnqueueParams {
 }
 
 export interface DrainParams {
+  clickListId?: string | null;
   jobId: string;
   workspaceId: string;
   campaignId: string | null;
@@ -558,10 +559,20 @@ export async function drainCampaignJob(params: DrainParams): Promise<DrainResult
         },
         dispatchConfig,
         async () => {
+          if (params.clickListId) {
+            // Every provider attempt, including retries and recovery, must still
+            // match the original list. A later opt-in cannot restore a removed row.
+            const { data: member, error: membershipError } = await supabase.from("subscriber_list_memberships")
+              .select("subscriber_id").eq("workspace_id", workspaceId).eq("list_id", params.clickListId)
+              .eq("subscriber_id", sub.subscriber_id).maybeSingle();
+            if (membershipError || member?.subscriber_id !== sub.subscriber_id) return false;
+          }
           const { data, error } = await supabase.from("subscribers")
-            .select("suppressed, consent_email_marketing, email")
+            .select("suppressed, consent_email_marketing, email, confirmed, consent_analytics_tracking")
             .eq("id", sub.subscriber_id).eq("workspace_id", workspaceId).maybeSingle();
-          return !error && data?.suppressed === false && data.consent_email_marketing === true && data.email === sub.email;
+          return !error && data?.suppressed === false && data.consent_email_marketing === true && data.email === sub.email
+            && (!params.clickListId || (data.confirmed === true && data.consent_analytics_tracking === true))
+            && (Boolean(permissionError) || permissions?.consent_analytics_tracking !== true || data.consent_analytics_tracking === true);
         }
       );
 
