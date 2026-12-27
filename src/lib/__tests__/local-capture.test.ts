@@ -442,6 +442,46 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a fil
     expect(await review.json()).toMatchObject({ count, audience, filters: { list_id: list.id } });
   }
   await checkEstimate(filtered.email_eligible);
+
+  // A second tab saves a different audience after the editor tested this list.
+  // Use the actual review issuer without contacting an email provider.
+  const { issueReviewReceipt } = await import("../broadcast-review");
+  const { PATCH } = await import("../../../app/api/clients/[workspaceId]/campaigns/[id]/route");
+  const { POST: send } = await import("../../../app/api/clients/[workspaceId]/campaigns/[id]/send/route");
+  const path = "/campaigns/" + campaign.id;
+  const patch = (body: object) => PATCH(new NextRequest("http://localhost/api/clients/" + ws + path, {
+    method: "PATCH", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }), byId(campaign.id));
+  const receipt = (revision: string) => issueReviewReceipt({
+    workspaceId: ws, userId: user, campaignId: campaign.id, revision,
+  });
+  const currentDraft = async () => (await db.from("campaigns")
+    .select("updated_at,status,audience,scheduled_for").eq("id", campaign.id).single().throwOnError()).data;
+  const beforeEdit = await currentDraft();
+  const stale = receipt(beforeEdit.updated_at);
+  expect((await patch({ audience: "confirmed" })).status).toBe(200);
+  const edited = await currentDraft();
+  expect(edited.updated_at).not.toBe(beforeEdit.updated_at);
+  const schedule = (review_receipt: string) => patch({ schedule_now: true, review_receipt,
+    schedule_for: new Date(Date.now() + 86400000).toISOString() });
+  const rejected = await send(request(path + "/send", { review_receipt: stale }), byId(campaign.id));
+  expect(rejected.status).toBe(409);
+  expect((await rejected.json()).error).toContain("out of date");
+  const blocked = await schedule(stale);
+  expect(blocked.status).toBe(409);
+  expect((await blocked.json()).error).toContain("out of date");
+  expect(await currentDraft()).toEqual(edited);
+
+  // Restoring the same list still requires a new review.
+  expect((await patch({ audience })).status).toBe(200);
+  expect((await schedule(stale)).status).toBe(409);
+  const restored = await currentDraft();
+  expect((await schedule(receipt(restored.updated_at))).status).toBe(200);
+  expect(await currentDraft()).toMatchObject({ audience, status: "scheduled" });
+  expect((await patch({ unschedule: true })).status).toBe(200);
+  expect(await currentDraft()).toMatchObject({ audience, status: "draft", scheduled_for: null });
+
   await db.from("subscribers").update({ consent_email_marketing: false })
     .eq("workspace_id", ws).eq("email", "fan1@example.invalid").throwOnError();
   expect(await read("search=fan&include_email_reach=1")).toMatchObject({ total: 5, email_eligible: 1 });
