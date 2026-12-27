@@ -383,6 +383,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a fil
     {...common,email:"fan1@example.invalid"}, {...common,email:"fan2@example.invalid"},
     {...common,email:"fan3@example.invalid",suppressed:true,consent_email_marketing:false},
     {...common,email:"fan4@example.invalid",consent_email_marketing:false},
+    {...common,email:"fan6@example.invalid",confirmed:false},
     {...common,email:"different@example.invalid"},
     {...common,email:"fan5@example.invalid",latitude:40.7,longitude:-74}
   ]).throwOnError();
@@ -396,8 +397,56 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a fil
   }
   const filtered = await read("search=fan&include_email_reach=1&offset=1");
   expect(filtered.subscribers).toHaveLength(1);
-  expect(filtered).toMatchObject({total:4,email_eligible:2});
+  expect(filtered).toMatchObject({total:5,email_eligible:2});
   expect(await read("search=fan3&include_email_reach=1")).toMatchObject({total:1,email_eligible:0});
   expect(await read("search=absent&include_email_reach=1")).toMatchObject({total:0,email_eligible:0});
   expect(await read("search=fan")).not.toHaveProperty("email_eligible");
+
+  const lists = await import("../../../app/api/clients/[workspaceId]/subscriber-lists/route");
+  const members = await import("../../../app/api/clients/[workspaceId]/subscriber-lists/[id]/members/route");
+  const campaigns = await import("../../../app/api/clients/[workspaceId]/campaigns/route");
+  const { GET: estimate } = await import("../../../app/api/clients/[workspaceId]/campaigns/[id]/audience-estimate/route");
+  const request = (path: string, body?: object) => new NextRequest("http://localhost/api/clients/" + ws + path, {
+    method: body ? "POST" : "GET",
+    headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const params = { params: Promise.resolve({ workspaceId: ws }) };
+  const byId = (id: string) => ({ params: Promise.resolve({ workspaceId: ws, id }) });
+  const ids: string[] = [];
+  for (let offset = 0; offset < filtered.total; offset++) {
+    const page = await read("search=fan&offset=" + offset);
+    ids.push(page.subscribers[0].id);
+  }
+  expect(new Set(ids).size).toBe(5);
+  const saved = await lists.POST(request("/subscriber-lists", { name: "LA fans" }), params);
+  expect(saved.status).toBe(201);
+  const list = await saved.json();
+  const added = await members.POST(request("/subscriber-lists/" + list.id + "/members",
+    { subscriber_ids: ids }), byId(list.id));
+  expect(added.status).toBe(200);
+  expect(await added.json()).toMatchObject({ ok: true, added: 5 });
+  const refreshed = await lists.GET(request("/subscriber-lists"), params);
+  expect(await refreshed.json()).toMatchObject({ lists: [{ id: list.id, name: "LA fans" }] });
+
+  const audience = "list:" + list.id;
+  const created = await campaigns.POST(request("/campaigns", {
+    title: "LA dates", subject: "LA dates", audience, editor_html: "<p>Los Angeles dates</p>",
+  }), params);
+  expect(created.status).toBe(201);
+  const campaign = await created.json();
+  expect(campaign).toMatchObject({ audience, status: "draft", sent_count: 0 });
+  async function checkEstimate(count: number) {
+    const review = await estimate(request("/campaigns/" + campaign.id + "/audience-estimate"), byId(campaign.id));
+    expect(review.status).toBe(200);
+    expect(await review.json()).toMatchObject({ count, audience, filters: { list_id: list.id } });
+  }
+  await checkEstimate(filtered.email_eligible);
+  await db.from("subscribers").update({ consent_email_marketing: false })
+    .eq("workspace_id", ws).eq("email", "fan1@example.invalid").throwOnError();
+  expect(await read("search=fan&include_email_reach=1")).toMatchObject({ total: 5, email_eligible: 1 });
+  await checkEstimate(1);
+  const { count } = await db.from("campaign_jobs").select("id", { head: true, count: "exact" })
+    .eq("campaign_id", campaign.id).throwOnError();
+  expect(count).toBe(0);
 },30000);
