@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 26, 2026
 
+- List email previews and new delivery queues now require confirmed subscribers with email permission. Pending contacts stay on the list. SMS rules are unchanged.
+
 - Applied map filters can now request the number of contacts eligible for email across all matching pages. An unavailable count leaves the contacts visible.
 
 - I checked a live broadcast in Gmail. The footer worked, but the one-click unsubscribe headers were missing. Veloce now passes both headers to Resend. Download emails also use the one-click endpoint while keeping the confirmation page for anyone who clicks the footer. I checked again after the fix. Gmail received both headers, and the domain’s DKIM signature covered both. I unsubscribed through the footer and verified the test list had zero eligible recipients.

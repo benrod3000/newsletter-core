@@ -449,4 +449,19 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a fil
   const { count } = await db.from("campaign_jobs").select("id", { head: true, count: "exact" })
     .eq("campaign_id", campaign.id).throwOnError();
   expect(count).toBe(0);
+
+  // Inspect the disposable queue only. Never drain it or contact a provider.
+  const { enqueueCampaignJob, parseAudience } = await import("../send-queue");
+  expect(() => parseAudience("list:")).toThrow();
+  expect(parseAudience(audience, "sms")).toEqual({ audience: "all", listId: list.id });
+  const job = await enqueueCampaignJob({
+    workspaceId: ws, campaignId: campaign.id, audience: campaign.audience,
+    geo: { country: null, regions: [], cities: [], center_lat: null, center_lng: null, radius_km: null },
+  });
+  expect(job.queued).toBe(1);
+  const { data: eligible } = await db.from("subscribers").select("id").eq("workspace_id", ws)
+    .eq("email", "fan2@example.invalid").single().throwOnError();
+  const { data: recipients } = await db.from("campaign_job_recipients").select("subscriber_id")
+    .eq("job_id", job.jobId).throwOnError();
+  expect(recipients).toEqual([{ subscriber_id: eligible.id }]);
 },30000);

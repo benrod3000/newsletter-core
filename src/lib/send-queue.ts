@@ -166,9 +166,13 @@ function sleep(ms: number): Promise<void> {
  * actually mailed disagree over what "list:..." means, which is precisely the
  * class of bug the shared SQL predicate exists to prevent.
  */
-export function parseAudience(audience: string): { audience: string; listId: string | null } {
+export function parseAudience(audience: string, channel: Channel = "email"): { audience: string; listId: string | null } {
   if (audience.startsWith("list:")) {
-    return { audience: "all", listId: audience.slice(5) || null };
+    const listId = audience.slice(5);
+    if (!listId.trim()) throw new Error("Missing audience list ID");
+    // List membership narrows the confirmed email audience. It cannot
+    // substitute for confirmation. Keep SMS on its own consent rules.
+    return { audience: channel === "email" ? "confirmed" : "all", listId };
   }
   return { audience, listId: null };
 }
@@ -181,7 +185,7 @@ export async function enqueueCampaignJob(
   params: EnqueueParams
 ): Promise<{ jobId: string; queued: number }> {
   const supabase = getSupabaseClient();
-  const { audience, listId } = parseAudience(params.audience);
+  const { audience, listId } = parseAudience(params.audience, params.channel);
   const channel: Channel = params.channel ?? "email";
 
   const { data: job, error: jobError } = await supabase
