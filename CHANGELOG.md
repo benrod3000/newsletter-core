@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 27, 2026
 
+- Add a ten-minute, actor-bound receipt for saving reviewed click matches. The server checks membership again and uses a service-only transaction to recheck the actor, campaign, addresses and permissions, then create one static list. Requires the save_click_list migration before rollout. Remove click-list memberships when tracking or marketing permission, confirmation, suppression or address no longer matches. Preserve ordinary list memberships. Recheck the original click list before each email attempt, including recovery. Reject manual additions and SMS sends to click lists.
+
 - Add an on-demand, read-only click audience review for owners and editors of sent email broadcasts. Return aggregate counts only. Require matching contact ID and address, confirmation, both current permissions and no suppression. Reviews above 50,000 events or 5,000 linked IDs fail without partial counts. No list or delivery job is created.
 
 - Pause permanent erasure in the legacy admin screen and endpoint until the verified request and atomic deletion procedure is ready. A blocked request changes no records. Ordinary workspace removal is unchanged.

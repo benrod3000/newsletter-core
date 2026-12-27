@@ -904,6 +904,7 @@ export type Database = {
       }
       subscriber_lists: {
         Row: {
+          click_derived: boolean
           created_at: string
           description: string | null
           id: string
@@ -913,6 +914,7 @@ export type Database = {
           workspace_id: string
         }
         Insert: {
+          click_derived?: boolean
           created_at?: string
           description?: string | null
           id?: string
@@ -922,6 +924,7 @@ export type Database = {
           workspace_id: string
         }
         Update: {
+          click_derived?: boolean
           created_at?: string
           description?: string | null
           id?: string
@@ -1537,6 +1540,10 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      save_click_list: {
+        Args: { p_actor: string; p_campaign: string; p_list: string; p_members: Json; p_name: string; p_workspace: string }
+        Returns: number
+      }
       form_link_counts: {
         Args: { p_workspace: string; p_start: string | null; p_end: string }
         Returns: Json
