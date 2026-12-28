@@ -137,6 +137,14 @@ BEGIN
          OR r.status NOT IN ('sent','failed')
          OR (j.status='failed' AND r.status='sent'))
      )
+     -- Preserve historical evidence until retention and prior copies are reviewed.
+     -- A direct link matters even if the address changed or was omitted.
+     OR EXISTS (
+       SELECT FROM public.gdpr_audit_events a
+       WHERE a.subscriber_id=s
+          OR ((a.workspace_id=w OR a.workspace_id IS NULL)
+              AND lower(btrim(a.subscriber_email))=lower(btrim(contact.email)))
+     )
      -- An email match alone does not establish ownership of event history.
      OR EXISTS (
        SELECT FROM public.campaign_events e
