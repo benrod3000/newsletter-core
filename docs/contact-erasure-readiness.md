@@ -38,6 +38,8 @@ In the restricted case log, assign a reviewer to check prior downloads, their re
 
 The disposable test pauses for an audit row linked by contact ID even when the email changed or the workspace conflicts. A matching address in the same or an unknown workspace also needs review. A matching address in a different workspace alone stays out of scope. The test leaves all historical rows intact.
 
+For a workspace CSV, look for `subscriber_exported` in the workspace audit log. The [export handler](../app/api/clients/[workspaceId]/subscribers/export/route.ts) records a count, status and file format. A receipt for 200 contacts cannot tell you whether one particular fan was included. Check the original file with its custodian in an approved location. Avoid creating another copy for the investigation.
+
 An empty search cannot rule out bulk CSV files, unlogged downloads, old addresses or records created after the check. Keep these cases open until the operator accounts for them. No retention period or automatic cleanup is set by this test.
 
 ### When the workspace and the form disagree
@@ -49,6 +51,14 @@ Suppose a signup for the LA show has lost its contact link. The submission says 
 Run the full schema workflow in disposable CI. The retention fixture starts with a linked event, then tests a detached address, a different contact with that address, an inconsistent address and a foreign campaign. Each case must return `review` without a deletion audit. After restoring the correct link, force audit failure and then exercise the successful path. A separate workspace with the same email must stay unchanged. The runner rolls back the transaction.
 
 This exercise covers records present at review time. A webhook arriving after commit can still create new history. Production API rollback, provider retention, backup restoration and late event handling remain release gates.
+
+### A withdrawal arrives after someone signs up again
+
+On Monday a fan unsubscribes. On Tuesday they sign up again with the same email and a new contact ID. On Wednesday Monday’s notification finally arrives. Check the time of the action separately from the time the notification arrived.
+
+The [disposable rehearsal](../scripts/sql/test-late-provider-history.sql) calls the atomic provider function after a simulated erasure commits. An explicit old ID cannot identify the new contact. If a campaign and address lookup supplies the new ID, the function can save the email in an event before returning `stale`. The new permission survives, but the address can appear in history again. Check the aggregate notice in CI. A fresh withdrawal must still take effect.
+
+Keep the request open for any newly identified history. Check the actual webhook path and provider records, including retries. The exercise does not establish which path production uses. In the restricted case log, record each copy’s custodian, purpose, applicable retention decision, review date and verified outcome. Mark unknown periods unresolved. Include exports, event history, provider copies and backups. Keep cleanup paused while these decisions are outstanding.
 
 ## Before production
 
