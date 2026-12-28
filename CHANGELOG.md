@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 28, 2026
 
+- Return aggregate email exclusion reasons with applied radius counts. Use the existing campaign audience IDs across every matching page and count each excluded contact once, prioritizing suppression, missing permission and then confirmation. The summary does not change sending or list membership.
+
 - Treat Resend SDK application errors with no HTTP status, a timeout or an unreadable server error as uncertain for keyed sends. Reuse the existing recipient key and consent checks. Unresolved attempts stay pending for review. Unkeyed sends retain their existing policy.
 
 ## December 27, 2026

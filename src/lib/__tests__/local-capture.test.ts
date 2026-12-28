@@ -572,7 +572,9 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a fil
   }
   const filtered = await read("search=fan&include_email_reach=1&offset=1");
   expect(filtered.subscribers).toHaveLength(1);
-  expect(filtered).toMatchObject({total:5,email_eligible:2});
+  expect(filtered).toMatchObject({total:5,email_eligible:2,
+    email_exclusions:{suppressed:1,no_permission:1,unconfirmed:1,other:0}});
+  expect(await read("search=fan")).not.toHaveProperty("email_exclusions");
   expect(await read("search=fan3&include_email_reach=1")).toMatchObject({total:1,email_eligible:0});
   expect(await read("search=absent&include_email_reach=1")).toMatchObject({total:0,email_eligible:0});
   expect(await read("search=fan")).not.toHaveProperty("email_eligible");
@@ -697,6 +699,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a fil
   const { data: retired } = await db.from("campaign_job_recipients")
     .select("subscriber_id,status,dispatch_started_at").eq("job_id", job.jobId).throwOnError();
   expect(retired).toEqual([{ subscriber_id: eligible.id, status: "failed", dispatch_started_at: null }]);
-  expect(await read("search=fan&include_email_reach=1")).toMatchObject({ total: 5, email_eligible: 0 });
+  expect(await read("search=fan&include_email_reach=1")).toMatchObject({ total: 5, email_eligible: 0,
+    email_exclusions:{suppressed:2,no_permission:2,unconfirmed:1,other:0} });
   await checkEstimate(0);
 },30000);
