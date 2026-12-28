@@ -30,6 +30,16 @@ After verification, record two outcomes under one case reference.
 
 If an authorized owner also needs the legacy contact download, an unconfirmed audit write returns 503 without a file. Check the audit history before retrying. A lost connection can hide a successful write. A successful download covers the contact and linked campaign events only. Review the contents before sharing and keep the file out of the case log.
 
+### What if someone already downloaded the guest list?
+
+An export entry is like a print receipt. It can tell you a copy was requested. It cannot tell you where that copy ended up or whether anyone still has it.
+
+In the restricted case log, assign a reviewer to check prior downloads, their recipients and any approved retention limits. Record the outcome for each copy separately. Preserve the audit trail during review. Never attach a record to the fan based on a matching email alone.
+
+The disposable test pauses for an audit row linked by contact ID even when the email changed or the workspace conflicts. A matching address in the same or an unknown workspace also needs review. A matching address in a different workspace alone stays out of scope. The test leaves all historical rows intact.
+
+An empty search cannot rule out bulk CSV files, unlogged downloads, old addresses or records created after the check. Keep these cases open until the operator accounts for them. No retention period or automatic cleanup is set by this test.
+
 ### Campaign history rehearsal
 
 Run the full schema workflow in disposable CI. The retention fixture starts with a linked event, then tests a detached address, a different contact with that address, an inconsistent address and a foreign campaign. Each case must return `review` without a deletion audit. After restoring the correct link, force audit failure and then exercise the successful path. A separate workspace with the same email must stay unchanged. The runner rolls back the transaction.
