@@ -40,6 +40,10 @@ The disposable test pauses for an audit row linked by contact ID even when the e
 
 An empty search cannot rule out bulk CSV files, unlogged downloads, old addresses or records created after the check. Keep these cases open until the operator accounts for them. No retention period or automatic cleanup is set by this test.
 
+### When the workspace and the form disagree
+
+Suppose a signup for the LA show has lost its contact link. The submission says it belongs to the festival, but the form belongs to the venue. If the email matches a request from the venue, leave the case open. Check the form and submission together before deciding who owns that history. Apply the same check to a click and its campaign. If both records belong to a separate workspace, leave them alone even when the email matches.
+
 ### Campaign history rehearsal
 
 Run the full schema workflow in disposable CI. The retention fixture starts with a linked event, then tests a detached address, a different contact with that address, an inconsistent address and a foreign campaign. Each case must return `review` without a deletion audit. After restoring the correct link, force audit failure and then exercise the successful path. A separate workspace with the same email must stay unchanged. The runner rolls back the transaction.
