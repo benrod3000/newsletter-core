@@ -340,16 +340,18 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("verified OAuth callbacks share
 async function wordpressSignup(id: string, email: string) {
   const { spawn } = await import("node:child_process");
   const { createInterface } = await import("node:readline");
-  const { once } = await import("node:events");
   const { GET: form } = await import("../../../app/api/public/forms/[id]/route");
   const root = process.env.RC_WORDPRESS_UI!;
   const child = spawn(root + "/browser/bin/python", ["../scripts/check-wordpress.py"], {
     cwd: root + "/dist",
-    env: { PATH: process.env.PATH, HOME: process.env.HOME, GITHUB_ACTIONS: "true",
+    env: { NODE_ENV: "test", PATH: process.env.PATH, HOME: process.env.HOME, GITHUB_ACTIONS: "true",
       CHROME_BIN: process.env.CHROME_BIN, RC_PRESALE_WIDGET: id },
     stdio: ["pipe","pipe","inherit"], timeout: 210000,
   });
-  const done = once(child, "close");
+  const done = new Promise<number | null>(resolve => {
+    child.once("error", () => resolve(null));
+    child.once("close", resolve);
+  });
   const seen: string[] = [];
   const url = "http://localhost/api/public/forms/" + id;
   try {
@@ -372,7 +374,7 @@ async function wordpressSignup(id: string, email: string) {
       expect(response.status).toBe(200);
       if (method === "POST") expect(result).toMatchObject({ ok: true, email_sent: false });
     }
-    expect((await done)[0]).toBe(0);
+    expect(await done).toBe(0);
     expect(seen).toEqual(["GET","POST"]);
   } finally {
     child.stdin.end();
