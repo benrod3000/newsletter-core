@@ -352,6 +352,7 @@ async function wordpressSignup(id: string, email: string) {
     child.once("error", () => resolve(null));
     child.once("close", resolve);
   });
+  let submitted = "";
   const seen: string[] = [];
   const url = "http://localhost/api/public/forms/" + id;
   try {
@@ -362,6 +363,7 @@ async function wordpressSignup(id: string, email: string) {
       seen.push(method);
       const params = { params: Promise.resolve({ id }) };
       if (method === "POST") {
+        submitted = body;
         expect(JSON.parse(body)).toMatchObject({ email, displayed_subscription: true,
           analytics_consent: false, attempt_id: expect.any(String) });
       }
@@ -376,6 +378,7 @@ async function wordpressSignup(id: string, email: string) {
     }
     expect(await done).toBe(0);
     expect(seen).toEqual(["GET","POST"]);
+    return submitted;
   } finally {
     child.stdin.end();
     await done;
@@ -400,14 +403,15 @@ async function presaleJourney(wordpress: boolean) {
     subscribe_to_list: true, collect_location: false }).throwOnError();
 
   vi.mocked(sendLeadMagnetEmail).mockClear();
-  if (wordpress) {
-    await wordpressSignup(id, email);
-  } else {
-    const signup = await POST(new NextRequest("http://localhost/api/public/forms/" + id + "/submit", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify({ attempt_id: randomUUID(), email, permission_version: "capture-analytics-v1",
-        displayed_subscription: true, analytics_consent: false }),
-    }), { params: Promise.resolve({ id }) });
+  const submit = (body: string) => POST(new NextRequest("http://localhost/api/public/forms/" + id + "/submit", {
+    method: "POST", headers: { "content-type": "application/json" }, body,
+  }), { params: Promise.resolve({ id }) });
+  const original = wordpress ? await wordpressSignup(id, email) : JSON.stringify({
+    attempt_id: randomUUID(), email, permission_version: "capture-analytics-v1",
+    displayed_subscription: true, analytics_consent: false,
+  });
+  if (!wordpress) {
+    const signup = await submit(original);
     expect(signup.status).toBe(200);
     expect(await signup.json()).toMatchObject({ ok: true, email_sent: false });
   }
@@ -494,6 +498,39 @@ async function presaleJourney(wordpress: boolean) {
   expect(all.status).toBe(200);
   expect((await all.text()).trim().split(/\r?\n/).slice(1).map(line => line.split(",")[0]).sort())
     .toEqual([email, invited, withdrawn, outside].sort());
+  // After the draft is saved, its original signup withdraws. Neither a browser
+  // retry, a new form attempt nor a stale CSV is proof of renewed permission.
+  const withdrawal = await unsubscribe(new NextRequest("http://localhost/api/unsubscribe", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: member(email).unsubscribe_token }),
+  }));
+  expect(await withdrawal.json()).toMatchObject({ ok: true, removed: true });
+  const [retry, fresh, file] = await Promise.all([
+    submit(original),
+    submit(JSON.stringify({ ...JSON.parse(original), attempt_id: randomUUID(), email: email.toUpperCase() })),
+    upload(request("/subscribers/import", {
+      csv: "email\n" + email.toUpperCase(), confirmed: true, consent_confirmed: true,
+    }), params),
+  ]);
+  expect([retry.status, fresh.status, file.status]).toEqual([200, 200, 200]);
+  expect(await retry.json()).toMatchObject({ ok: true, replayed: true });
+  expect(await fresh.json()).toMatchObject({ ok: true, email_sent: false });
+  expect(await file.json()).toMatchObject({ processed: 0, existing: 1 });
+  expect(sendLeadMagnetEmail).not.toHaveBeenCalled();
+  const submissions = await db.from("widget_submissions").select("subscriber_id")
+    .eq("workspace_id", ws).eq("widget_id", id).throwOnError();
+  expect(submissions.data.map(row => row.subscriber_id)).toEqual([member(email).id, member(email).id]);
+  const after = await db.from("subscribers").select("id,suppressed,consent_email_marketing")
+    .eq("workspace_id", ws).ilike("email", email).throwOnError();
+  expect(after.data).toEqual([{ id: member(email).id, suppressed: true, consent_email_marketing: false }]);
+  const updated = await estimate(request("/campaigns/" + campaign.id + "/audience-estimate"),
+    { params: Promise.resolve({ workspaceId: ws, id: campaign.id }) });
+  expect(updated.status).toBe(200);
+  expect(await updated.json()).toMatchObject({ count: 1, audience, filters: { list_id: list } });
+  const remaining = await db.rpc("campaign_audience", {
+    p_workspace: ws, p_audience: target.audience, p_list_id: target.listId ?? undefined,
+  }).throwOnError();
+  expect(remaining.data.map(row => row.subscriber_id)).toEqual([member(invited).id]);
   const { count } = await db.from("campaign_jobs").select("id", { head: true, count: "exact" })
     .eq("campaign_id", campaign.id).throwOnError();
   expect(count).toBe(0);
