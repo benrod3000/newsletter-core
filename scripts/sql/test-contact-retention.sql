@@ -6,6 +6,7 @@ DECLARE
   other_ws uuid := gen_random_uuid();
   peer uuid := gen_random_uuid();
   form_id uuid := gen_random_uuid();
+  other_form uuid := gen_random_uuid();
   list_key uuid := gen_random_uuid();
   other_campaign uuid := gen_random_uuid();
   actor_id uuid := gen_random_uuid();
@@ -64,7 +65,18 @@ BEGIN
       VALUES(form_id,w,NULL,'ci-webhook@example.invalid');
     IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
       THEN RAISE EXCEPTION 'detached submission ignored'; END IF;
-    UPDATE public.widget_submissions SET email='other@example.invalid'
+    -- A detached row's workspace can disagree with its parent. Either link
+    -- requires review, but a wholly separate form must remain independent.
+    UPDATE public.widget_submissions SET workspace_id=other_ws,email=' CI-WebHook@example.invalid '
+      WHERE widget_id=form_id AND subscriber_id IS NULL;
+    IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+      OR NOT EXISTS (SELECT FROM public.widget_submissions WHERE widget_id=form_id
+        AND workspace_id=other_ws AND subscriber_id IS NULL AND email=' CI-WebHook@example.invalid ')
+      THEN RAISE EXCEPTION 'detached submission with local parent mishandled'; END IF;
+    INSERT INTO public.widgets(id,workspace_id,name,slug) VALUES(other_form,other_ws,'Other',other_form::text);
+    INSERT INTO public.widget_submissions(widget_id,workspace_id,subscriber_id,email)
+      VALUES(other_form,other_ws,NULL,'ci-webhook@example.invalid');
+    UPDATE public.widget_submissions SET workspace_id=w,email='other@example.invalid'
       WHERE widget_id=form_id AND subscriber_id IS NULL;
     -- All other ownership checks now pass. Change only the campaign evidence.
     INSERT INTO public.campaigns(id,workspace_id,subject,editor_html,channel)
@@ -75,6 +87,16 @@ BEGIN
       WHERE workspace_id=w AND subscriber_id=s;
     IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
       THEN RAISE EXCEPTION 'detached matching campaign history ignored'; END IF;
+    UPDATE public.campaign_events SET workspace_id=other_ws
+      WHERE workspace_id=w AND subscriber_id IS NULL AND email=' CI-WebHook@example.invalid ';
+    IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+      OR NOT EXISTS (SELECT FROM public.campaign_events WHERE workspace_id=other_ws
+        AND campaign_id='f0000000-0000-4000-8000-000000000004' AND subscriber_id IS NULL
+        AND email=' CI-WebHook@example.invalid ' AND metadata='{"private":true}')
+      THEN RAISE EXCEPTION 'detached event with local parent mishandled'; END IF;
+    UPDATE public.campaign_events SET workspace_id=w
+      WHERE workspace_id=other_ws AND campaign_id='f0000000-0000-4000-8000-000000000004'
+        AND subscriber_id IS NULL AND email=' CI-WebHook@example.invalid ';
     UPDATE public.campaign_events SET subscriber_id=peer
       WHERE workspace_id=w AND email=' CI-WebHook@example.invalid ';
     IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
@@ -132,6 +154,9 @@ BEGIN
     END;
     IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'deleted'
       THEN RAISE EXCEPTION 'matched submission blocked erasure'; END IF;
+    IF NOT EXISTS (SELECT FROM public.widget_submissions WHERE widget_id=other_form
+      AND workspace_id=other_ws AND subscriber_id IS NULL AND email='ci-webhook@example.invalid')
+      THEN RAISE EXCEPTION 'separate workspace submission changed'; END IF;
     IF EXISTS (SELECT FROM public.automation_logs WHERE automation_id IN (automation_key,failed_key) AND subscriber_id IS DISTINCT FROM peer)
       OR EXISTS (SELECT FROM public.widget_events WHERE widget_id=form_id AND subscriber_id IS DISTINCT FROM peer)
       OR NOT EXISTS (SELECT FROM public.automation_logs WHERE subscriber_id=peer)

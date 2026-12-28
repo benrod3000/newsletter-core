@@ -119,7 +119,7 @@ BEGIN
        WHERE (f.subscriber_id=s AND (f.workspace_id IS DISTINCT FROM w
          OR widget.workspace_id IS DISTINCT FROM w
          OR lower(btrim(f.email)) IS DISTINCT FROM lower(btrim(contact.email))))
-       OR (f.workspace_id=w AND lower(btrim(f.email))=lower(btrim(contact.email))
+       OR ((f.workspace_id=w OR widget.workspace_id=w) AND lower(btrim(f.email))=lower(btrim(contact.email))
          AND f.subscriber_id IS DISTINCT FROM s)
      )
      OR EXISTS (SELECT FROM public.widget_events e LEFT JOIN public.widgets f ON f.id=e.widget_id
@@ -152,7 +152,7 @@ BEGIN
        WHERE (e.subscriber_id=s AND (e.workspace_id IS DISTINCT FROM w
          OR (e.campaign_id IS NOT NULL AND c.workspace_id IS DISTINCT FROM w)
          OR lower(btrim(e.email)) IS DISTINCT FROM lower(btrim(contact.email))))
-       OR (e.workspace_id=w AND lower(btrim(e.email))=lower(btrim(contact.email))
+       OR ((e.workspace_id=w OR c.workspace_id=w) AND lower(btrim(e.email))=lower(btrim(contact.email))
          AND e.subscriber_id IS DISTINCT FROM s)
      )
   THEN RETURN 'review'; END IF;
