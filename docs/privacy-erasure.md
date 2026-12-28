@@ -43,6 +43,8 @@ Use disposable local databases and synthetic contacts only.
 6. Exports and erasure do not expose credentials or tracking tokens.
 7. Reimport of an erased opt-out follows the approved suppression policy.
 
+See [Email privacy after a restore](email-privacy-recovery.md) for the provider checklist and the stale confirmation rehearsal.
+
 ## Open decisions
 
 Retention periods, legal basis for minimal suppression identifiers, provider-side deletion, historical audit redaction, and handling of active sends require explicit policy review. No production migration or destructive cleanup is authorized by this document.

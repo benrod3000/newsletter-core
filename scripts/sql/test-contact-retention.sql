@@ -9,6 +9,9 @@ DECLARE
   list_key uuid := gen_random_uuid();
   other_campaign uuid := gen_random_uuid();
   actor_id uuid := gen_random_uuid();
+  evidence record;
+  saved_audit public.gdpr_audit_events%ROWTYPE;
+  foreign_audit public.gdpr_audit_events%ROWTYPE;
   failed_key uuid := gen_random_uuid();
   automation_key uuid := gen_random_uuid();
 BEGIN
@@ -89,6 +92,34 @@ BEGIN
       THEN RAISE EXCEPTION 'review modified campaign history or claimed success'; END IF;
     UPDATE public.campaign_events SET campaign_id='f0000000-0000-4000-8000-000000000004'
       WHERE workspace_id=w AND subscriber_id=s;
+    -- A separate workspace's export must neither block this request nor change.
+    INSERT INTO public.gdpr_audit_events(action,workspace_id,subscriber_id,subscriber_email,admin_username,admin_role)
+      VALUES('export',other_ws,NULL,'ci-webhook@example.invalid','fixture','owner')
+      RETURNING * INTO foreign_audit;
+    FOR evidence IN
+      SELECT * FROM (VALUES
+        ('linked export without address', w, s, NULL::text),
+        ('changed address', w, s, 'old@example.invalid'),
+        ('inconsistent workspace', other_ws, s, 'old@example.invalid'),
+        ('detached export', w, NULL, ' CI-WebHook@example.invalid '),
+        ('different contact', w, peer, 'ci-webhook@example.invalid'),
+        ('unknown workspace', NULL, NULL, 'ci-webhook@example.invalid')
+      ) AS cases(label,scope_id,contact_id,address)
+    LOOP
+      BEGIN
+        INSERT INTO public.gdpr_audit_events(action,workspace_id,subscriber_id,subscriber_email,admin_username,admin_role,metadata)
+          VALUES('export',evidence.scope_id,evidence.contact_id,evidence.address,'fixture','owner','{"fixture":true}')
+          RETURNING * INTO saved_audit;
+        IF public.test_erase_contact(w,s,'fixture') IS DISTINCT FROM 'review'
+          OR NOT EXISTS (SELECT FROM public.gdpr_audit_events a WHERE a.id=saved_audit.id AND a IS NOT DISTINCT FROM saved_audit)
+          OR EXISTS (SELECT FROM public.gdpr_audit_events WHERE subscriber_id=s AND action='delete')
+          OR NOT EXISTS (SELECT FROM public.subscribers WHERE id=s AND workspace_id=w)
+          OR NOT EXISTS (SELECT FROM public.campaign_events WHERE subscriber_id=s AND metadata='{"private":true}')
+          THEN RAISE EXCEPTION 'audit review failed for %', evidence.label; END IF;
+        RAISE SQLSTATE 'Z0002' USING MESSAGE='roll back just this audit example';
+      EXCEPTION WHEN SQLSTATE 'Z0002' THEN NULL;
+      END;
+    END LOOP;
     BEGIN
       PERFORM public.test_erase_contact(w,s,NULL);
       RAISE EXCEPTION 'expected missing actor failure';
@@ -114,6 +145,8 @@ BEGIN
     IF NOT EXISTS (SELECT FROM public.campaign_events WHERE workspace_id=other_ws AND campaign_id=other_campaign
         AND email='ci-webhook@example.invalid' AND metadata='{"peer":true}')
       THEN RAISE EXCEPTION 'unrelated workspace history changed'; END IF;
+    IF NOT EXISTS (SELECT FROM public.gdpr_audit_events a WHERE a.id=foreign_audit.id AND a IS NOT DISTINCT FROM foreign_audit)
+      THEN RAISE EXCEPTION 'another workspace audit changed'; END IF;
     RAISE SQLSTATE 'Z0001' USING MESSAGE='restore fixtures';
   EXCEPTION WHEN SQLSTATE 'Z0001' THEN NULL;
   END;
