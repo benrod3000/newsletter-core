@@ -297,7 +297,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("verified OAuth callbacks share
   }
 }, 30000);
 
-test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("pilot: form signup, CSV import, list draft, estimate and CSV export agree", async () => {
+test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("LA presale: signup, import, opt-out, list draft and export agree by address", async () => {
   expect(process.env.GITHUB_ACTIONS).toBe("true");
   expect(process.env.SUPABASE_URL).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
   const db = getSupabaseClient();
@@ -307,7 +307,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("pilot: form signup, CSV import
   await db.from("clients").insert({ id: ws, org_id: org, name: "Pilot", slug: ws, sandbox_mode: true }).throwOnError();
   await db.from("workspace_users").insert({ id: user, workspace_id: ws, email: owner,
     password_hash: "disabled", role: "owner", is_active: true }).throwOnError();
-  await db.from("subscriber_lists").insert({ id: list, workspace_id: ws, name: "Tour" }).throwOnError();
+  await db.from("subscriber_lists").insert({ id: list, workspace_id: ws, name: "LA presale" }).throwOnError();
   await db.from("widgets").insert({ id, workspace_id: ws, list_id: list, name: "Tour", slug: id,
     type: "lead_magnet", download_url: "https://example.invalid/tour.pdf", is_active: true,
     subscribe_to_list: true, collect_location: false }).throwOnError();
@@ -332,14 +332,40 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("pilot: form signup, CSV import
     headers, ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
   });
 
-  // A duplicate and another emailable contact make an accidental all-contacts fallback observable.
+  // Keep a contact outside the list as a control against an all-contacts fallback.
+  const invited = "maya@example.invalid", withdrawn = "former@example.invalid";
+  const outside = "outside@example.invalid";
+  const { POST: add } = await import("../../../app/api/clients/[workspaceId]/subscriber-lists/[id]/members/route");
+  const { POST: unsubscribe } = await import("../../../app/api/unsubscribe/route");
+  const { parseAudience } = await import("../send-queue");
   const imported = await upload(request("/subscribers/import", {
-    csv: "email\nSIGNUP@example.invalid\noutside@example.invalid", confirmed: true, consent_confirmed: true,
+    csv: ["email", email.toUpperCase(), invited, withdrawn, outside].join("\n"), confirmed: true, consent_confirmed: true,
   }), params);
   expect(imported.status).toBe(200);
-  expect(await imported.json()).toMatchObject({ processed: 1, existing: 1 });
+  expect(await imported.json()).toMatchObject({ processed: 3, existing: 1 });
+  const { data: contacts } = await db.from("subscribers").select("id,email,unsubscribe_token")
+    .eq("workspace_id",ws).throwOnError();
+  expect(contacts.map(row => row.email).sort()).toEqual([email, invited, withdrawn, outside].sort());
+  const member = (address: string) => contacts.find(row => row.email === address)!;
+  const added = await add(request("/subscriber-lists/" + list + "/members", {
+    subscriber_ids: [member(invited).id, member(withdrawn).id],
+  }), { params: Promise.resolve({ workspaceId: ws, id: list }) });
+  expect(added.status).toBe(200);
+  expect(await added.json()).toMatchObject({ ok: true, added: 2 });
+
+  const optOut = await unsubscribe(new NextRequest("http://localhost/api/unsubscribe", {
+    method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: member(withdrawn).unsubscribe_token }),
+  }));
+  expect(await optOut.json()).toMatchObject({ ok: true, removed: true });
+  // A later file must not restore permission, even with different capitalization.
+  const stale = await upload(request("/subscribers/import", {
+    csv: "email\n" + withdrawn.toUpperCase(), confirmed: true, consent_confirmed: true,
+  }), params);
+  expect(stale.status).toBe(200);
+  expect(await stale.json()).toMatchObject({ processed: 0, existing: 1 });
   const audience = "list:" + list;
-  const created = await draft(request("/campaigns", { title: "Tour", subject: "Tour", audience,
+  const created = await draft(request("/campaigns", { title: "LA presale", subject: "LA second night", audience,
     editor_html: "<p>Los Angeles dates</p>" }), params);
   expect(created.status).toBe(201);
   const campaign = await created.json();
@@ -347,20 +373,36 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("pilot: form signup, CSV import
   const review = await estimate(request("/campaigns/" + campaign.id + "/audience-estimate"),
     { params: Promise.resolve({ workspaceId: ws, id: campaign.id }) });
   expect(review.status).toBe(200);
-  expect(await review.json()).toMatchObject({ count: 1, audience, filters: { list_id: list } });
+  expect(await review.json()).toMatchObject({ count: 2, audience, filters: { list_id: list } });
+  const target = parseAudience(campaign.audience);
+  const { data: eligible } = await db.rpc("campaign_audience", {
+    p_workspace: ws, p_audience: target.audience, p_list_id: target.listId ?? undefined,
+  }).throwOnError();
+  expect(eligible.map(row => row.subscriber_id).sort()).toEqual([member(email).id, member(invited).id].sort());
 
   const exported = await download(request("/subscribers/export?list_id=" + list), params);
   expect(exported.status).toBe(200);
   const lines = (await exported.text()).trim().split(/\r?\n/);
-  expect(lines).toHaveLength(2);
-  const values = lines[1].split(",");
-  expect(Object.fromEntries(lines[0].split(",").map((key,i) => [key, values[i]]))).toMatchObject({
-    email, consent_email_marketing: "true", consent_analytics_tracking: "false", status: "confirmed",
+  expect(lines).toHaveLength(4);
+  const keys = lines[0].split(",");
+  const records = lines.slice(1).map(line => {
+    const values = line.split(",");
+    return Object.fromEntries(keys.map((key,i) => [key, values[i]]));
+  });
+  expect(records.map(row => row.email).sort()).toEqual([email, invited, withdrawn].sort());
+  expect(records.find(row => row.email === email)).toMatchObject({
+    consent_email_marketing: "true", consent_analytics_tracking: "false", status: "confirmed",
+  });
+  expect(records.find(row => row.email === invited)).toMatchObject({
+    consent_email_marketing: "true", status: "confirmed",
+  });
+  expect(records.find(row => row.email === withdrawn)).toMatchObject({
+    consent_email_marketing: "false", status: "suppressed",
   });
   const all = await download(request("/subscribers/export"), params);
   expect(all.status).toBe(200);
   expect((await all.text()).trim().split(/\r?\n/).slice(1).map(line => line.split(",")[0]).sort())
-    .toEqual(["outside@example.invalid", email]);
+    .toEqual([email, invited, withdrawn, outside].sort());
   const { count } = await db.from("campaign_jobs").select("id", { head: true, count: "exact" })
     .eq("campaign_id", campaign.id).throwOnError();
   expect(count).toBe(0);
