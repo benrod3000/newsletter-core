@@ -13,7 +13,13 @@ vi.mock("../email/dispatcher", async (original) => ({
 }));
 vi.mock("../sms/dispatcher", () => ({ dispatchSms: vi.fn() }));
 
-test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i: scheduled email survives concurrent pickup and stale recovery without redispatch", async round => {
+test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([
+  "pickup 1", "pickup 2", "pickup 3", "pickup 4", "click list",
+  "timeout then rejection", "withdrawal during timeout",
+])("%s: concurrent scheduled pickup and stale recovery do not duplicate delivery", async scenario => {
+  const revoke = scenario === "withdrawal during timeout";
+  const resend = revoke || scenario === "timeout then rejection";
+  const provider = resend ? "resend" : "sendgrid";
   expect(process.env.GITHUB_ACTIONS).toBe("true");
   expect(process.env.SUPABASE_URL).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
   const db = getSupabaseClient();
@@ -23,7 +29,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i
   const old = new Date(Date.now() - 3600000).toISOString();
   await db.from("organizations").insert({ id: org, name: "Scheduled CI" }).throwOnError();
   await db.from("clients").insert({ id: ws, org_id: org, name: "Local", slug: ws,
-    email_provider: "sendgrid", sandbox_mode: true }).throwOnError();
+    email_provider: provider, sandbox_mode: true }).throwOnError();
   await db.from("workspace_users").insert({ id: user, workspace_id: ws, email: owner,
     password_hash: "disabled", role: "owner", is_active: true }).throwOnError();
   await db.from("subscribers").insert([accepted, declined, uncertain, withdrawn].map(key => ({
@@ -37,7 +43,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i
     .eq("id", withdrawn).throwOnError();
 
   const clickList = randomUUID();
-  if (round === 5) {
+  if (scenario === "click list") {
     const source = randomUUID();
     await db.from("campaigns").insert({id:source,workspace_id:ws,subject:"Source",editor_html:"<p>Source</p>",channel:"email",status:"sent",last_sent_at:old}).throwOnError();
     const ids = [accepted,declined,uncertain];
@@ -51,17 +57,33 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i
   }
   const send = vi.mocked(dispatchEmail);
   send.mockClear();
-  send.mockImplementation(async ({ subscriberId }) => ({
-    provider: "sendgrid", fallbackUsed: false, success: subscriberId === accepted,
-    error: subscriberId === accepted ? undefined : { code: "FIXTURE", message: "Simulated result", retryable: subscriberId === uncertain },
-  }));
+  const attempts = new Set<string>();
+  send.mockImplementation(async ({ subscriberId }, config) => {
+    expect(config).toMatchObject({ provider, sandbox: true });
+    if (!subscriberId) throw new Error("Missing scheduled recipient");
+    const first = !attempts.has(subscriberId);
+    attempts.add(subscriberId);
+    // Simulate a lost acknowledgement. The provider may have accepted the message.
+    // One retry succeeds. The other is refused or loses permission before retry.
+    const timeout = first && (subscriberId === uncertain || (resend && subscriberId === accepted));
+    if (revoke && subscriberId === uncertain && first) {
+      await db.from("subscribers").update({ suppressed: true, consent_email_marketing: false })
+        .eq("workspace_id", ws).eq("id", uncertain).throwOnError();
+    }
+    const success = subscriberId === accepted && !timeout;
+    return { provider, fallbackUsed: false, success,
+      error: success ? undefined : { code: timeout ? "TIMEOUT" : "REJECTED", message: "Simulated result", retryable: timeout },
+    };
+  });
+  const expectedCalls = [accepted, declined, uncertain, ...(resend ? [accepted] : []),
+    ...(resend && !revoke ? [uncertain] : [])].sort();
   const { POST: testEmail } = await import("../../../app/api/clients/[workspaceId]/campaigns/[id]/test/route");
   const { GET: estimate } = await import("../../../app/api/clients/[workspaceId]/campaigns/[id]/audience-estimate/route");
   const params = {params:Promise.resolve({workspaceId:ws,id})};
   const headers = {Authorization:"Bearer " + createClientJWT(ws,user,owner,"owner"),"Content-Type":"application/json"};
   const preview = await estimate(new NextRequest("http://localhost/audience-estimate",{headers}),params);
   expect(preview.status).toBe(200);
-  expect(await preview.json()).toMatchObject({count:3,audience:round === 5 ? "list:"+clickList : "confirmed"});
+  expect(await preview.json()).toMatchObject({count:3,audience:scenario === "click list" ? "list:"+clickList : "confirmed"});
   const blocked = await testEmail(new NextRequest("http://localhost/test",{
     method:"POST",headers,body:JSON.stringify({email:owner})
   }),params);
@@ -100,7 +122,14 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i
     const expected = [accepted, declined, uncertain].sort();
     expect(job.total, stages).toBe(3);
     expect(pickupRows.map(row => row.subscriber_id).sort(), stages).toEqual(expected);
-    expect(send.mock.calls.map(([p]) => p.subscriberId).sort(), stages).toEqual(expected);
+    expect(send.mock.calls.map(([p]) => p.subscriberId).sort(), stages).toEqual(expectedCalls);
+    for (const [message] of send.mock.calls) {
+      expect(message.idempotencyKey).toBe(`campaign/${job.id}/${message.subscriberId}`);
+    }
+    if (resend) {
+      const retries = send.mock.calls.filter(([p]) => p.subscriberId === accepted);
+      expect(retries[1][0]).toEqual(retries[0][0]);
+    }
     expect(campaign, stages).toMatchObject({ status: "sending", sent_count: 1 });
     expect(job.delivery_attempt_id).toBe(campaign.delivery_attempt_id);
     expect(job.delivery_snapshot).toMatchObject({ sandbox: true, subject: "Local scheduled fixture" });
@@ -111,7 +140,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i
     const recovery = await recover(cron());
     expect(recovery.status).toBe(200);
     expect(JSON.stringify(await recovery.json())).toContain(job.id);
-    expect(send).toHaveBeenCalledTimes(3);
+    expect(send).toHaveBeenCalledTimes(expectedCalls.length);
     const { data: rows } = await db.from("campaign_job_recipients").select("subscriber_id,status")
       .eq("job_id", job.id).throwOnError();
     expect(Object.fromEntries(rows.map(row => [row.subscriber_id, row.status]))).toEqual({
@@ -140,16 +169,17 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([1, 2, 3, 4, 5])("round %i
     expect((await optOut()).status).toBe(200);
     expect(await readContact()).toEqual(removed);
     const after = await estimate(new NextRequest("http://localhost/audience-estimate",{headers}),params);
-    expect(await after.json()).toMatchObject({count:2,audience:round === 5 ? "list:"+clickList : "confirmed"});
+    const remaining = revoke ? [declined] : [declined, uncertain].sort();
+    expect(await after.json()).toMatchObject({count:remaining.length,audience:scenario === "click list" ? "list:"+clickList : "confirmed"});
     const nextJob = randomUUID();
     await db.from("campaign_jobs").insert({id:nextJob,workspace_id:ws,total:0}).throwOnError();
     const {data:queued} = await db.rpc("enqueue_campaign_recipients",
       {p_job_id:nextJob,p_workspace:ws,p_audience:"confirmed"}).throwOnError();
-    expect(queued).toBe(2);
+    expect(queued).toBe(remaining.length);
     const {data:next} = await db.from("campaign_job_recipients").select("subscriber_id")
       .eq("job_id",nextJob).throwOnError();
-    expect(next.map(r=>r.subscriber_id).sort()).toEqual([declined,uncertain].sort());
-    expect(send).toHaveBeenCalledTimes(3);
+    expect(next.map(r=>r.subscriber_id).sort()).toEqual(remaining);
+    expect(send).toHaveBeenCalledTimes(expectedCalls.length);
     await db.from("campaign_jobs").delete().eq("id",nextJob).throwOnError();
     // Keep this round's simulated interruption out of the next global recovery scan.
     await db.from("campaign_jobs").update({ started_at: new Date().toISOString() })
