@@ -77,6 +77,8 @@ expect(sql(f"SELECT count(*) FROM public.campaign_job_recipients WHERE job_id={j
 expect(sql(f"SELECT count(*) FROM public.subscribers WHERE id={s};"), "0")
 expect(sql(f"SELECT count(*) FROM public.gdpr_audit_events WHERE subscriber_id={s} AND action='delete';"), "1")
 print("Both enqueue and erasure lock orders passed")
+# A separate session sees the committed deletion. Roll back the new contact and events.
+sql((root / "test-late-provider-history.sql").read_text())
 sql(f"""INSERT INTO public.subscribers(id,workspace_id,email,suppressed,suppressed_reason,consent_email_marketing)
 VALUES(gen_random_uuid(),{w},'race@example.invalid',true,'unsubscribe',false);""")
 target = sql(f"SELECT id FROM public.subscribers WHERE workspace_id={w} AND email='race@example.invalid';")
