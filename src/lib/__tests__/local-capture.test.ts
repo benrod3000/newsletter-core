@@ -230,14 +230,14 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("verified OAuth callbacks share
   });
   const request = (query: string) => new NextRequest("http://localhost/callback?" + query,
     {headers:{cookie:"oauth_state=fixture"}});
-  async function login(route: typeof google) {
+  async function login(route: typeof google, expectedEmail = email) {
     const response = await route(request("state=fixture&code=synthetic"));
     const location = new URL(response.headers.get("location")!);
     const fields = new URLSearchParams(location.hash.slice(1));
     expect(location.pathname).toBe("/oauth/callback");
     expect(fields.has("token")).toBe(true);
     expect(fields.get("role")).toBe("owner");
-    expect(fields.get("email")).toBe(email);
+    expect(fields.get("email")).toBe(expectedEmail);
     return { workspace: fields.get("workspaceId"), token: fields.get("token") };
   }
   try {
@@ -277,8 +277,48 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("verified OAuth callbacks share
     }), params);
     expect(listed.status).toBe(200);
     expect(await listed.json()).toMatchObject({total:1,campaigns:[{...fields,id:row.id,status:"draft"}]});
+    // Two distinct verified identities, each with its own draft and returning session.
+    const otherName = "Member" + randomUUID().slice(0,8);
+    const otherEmail = otherName.toLowerCase() + "@example.invalid";
+    const googleProfile = "https://www.googleapis.com/oauth2/v2/userinfo";
+    const originalProfile = providers.get(googleProfile);
+    providers.set(googleProfile, { email: otherEmail, verified_email: true, name: otherName });
+    const other = await login(google, otherEmail);
+    const otherReturning = await login(google, otherEmail);
+    providers.set(googleProfile, originalProfile);
+    expect(other.workspace).toBeTruthy();
+    expect(other.workspace).not.toBe(ws.id);
+    expect(otherReturning.workspace).toBe(other.workspace);
+    const otherFields = { ...fields, title: "San Diego dates", subject: "San Diego dates",
+      editor_html: "<p>The second show is on Sunday.</p>" };
+    const otherUrl = "http://localhost/api/clients/" + other.workspace + "/campaigns";
+    const otherParams = { params: Promise.resolve({ workspaceId: other.workspace! }) };
+    const otherCreated = await campaigns.POST(new NextRequest(otherUrl, {
+      method: "POST", headers: { Authorization: "Bearer " + other.token, "content-type": "application/json" },
+      body: JSON.stringify(otherFields),
+    }), otherParams);
+    expect(otherCreated.status).toBe(201);
+    const otherRow = await otherCreated.json();
+    expect(otherRow).toMatchObject({ ...otherFields, id: expect.any(String), status: "draft", sent_count: 0 });
+    expect(otherRow.id).not.toBe(row.id);
+    for (const account of [
+      { session: returning, own: url, params, draft: row, foreign: otherUrl, foreignParams: otherParams, foreignDraft: otherRow },
+      { session: otherReturning, own: otherUrl, params: otherParams, draft: otherRow, foreign: url, foreignParams: params, foreignDraft: row },
+    ]) {
+      const headers = { Authorization: "Bearer " + account.session.token };
+      const denied = await campaigns.GET(new NextRequest(account.foreign, { headers }), account.foreignParams);
+      expect([401, 403, 404]).toContain(denied.status);
+      const body = await denied.text();
+      expect(body).not.toContain(account.foreignDraft.id);
+      expect(body).not.toContain(account.foreignDraft.subject);
+      const own = await campaigns.GET(new NextRequest(account.own, { headers }), account.params);
+      expect(own.status).toBe(200);
+      expect(await own.json()).toMatchObject({ total: 1, campaigns: [
+        { id: account.draft.id, subject: account.draft.subject, status: "draft" },
+      ] });
+    }
     const {count} = await db.from("campaign_jobs").select("id",{head:true,count:"exact"})
-      .eq("campaign_id",row.id).throwOnError();
+      .in("campaign_id",[row.id, otherRow.id]).throwOnError();
     expect(count).toBe(0);
     await db.from("workspace_users").update({totp_enabled:true}).eq("email",email).throwOnError();
     const challenge = await google(request("state=fixture&code=synthetic"));
