@@ -84,10 +84,27 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: Check out the reviewed WordPress fixture
+        uses: actions/checkout@v4
+        with:
+          repository: benrod3000/newsletter
+          ref: 31ceb4e985facc3a16d2e279ee0d52d9602212a0
+          path: presale-ui
+          persist-credentials: false
+      - name: Build isolated WordPress fixture
+        run: |
+          mv presale-ui "$RUNNER_TEMP/presale-ui"
+          cd "$RUNNER_TEMP/presale-ui"
+          npm ci
+          VERCEL_ENV=preview npm run build
+          python3 -m venv browser
+          browser/bin/pip install playwright==1.56.0
       - name: Exercise capture, reporting and scheduled email on local Supabase
-        timeout-minutes: 5
+        timeout-minutes: 9
         run: |
           npm ci
+          export CHROME_BIN="$(command -v google-chrome)"
+          export RC_WORDPRESS_UI="$RUNNER_TEMP/presale-ui"
           python3 - <<'PY'
           import json, os, secrets, subprocess
           config = json.loads(subprocess.check_output(['supabase','status','-o','json']))

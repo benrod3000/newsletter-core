@@ -337,7 +337,52 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("verified OAuth callbacks share
   }
 }, 30000);
 
-test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("LA presale: signup, import, opt-out, list draft and export agree by address", async () => {
+async function wordpressSignup(id: string, email: string) {
+  const { spawn } = await import("node:child_process");
+  const { createInterface } = await import("node:readline");
+  const { GET: form } = await import("../../../app/api/public/forms/[id]/route");
+  const root = process.env.RC_WORDPRESS_UI!;
+  const child = spawn(root + "/browser/bin/python", ["../scripts/check-wordpress.py"], {
+    cwd: root + "/dist",
+    env: { NODE_ENV: "test", PATH: process.env.PATH, HOME: process.env.HOME, GITHUB_ACTIONS: "true",
+      CHROME_BIN: process.env.CHROME_BIN, RC_PRESALE_WIDGET: id },
+    stdio: ["pipe","pipe","inherit"], timeout: 210000,
+  });
+  const done = new Promise<number | null>(resolve => {
+    child.once("error", () => resolve(null));
+    child.once("close", resolve);
+  });
+  const seen: string[] = [];
+  const url = "http://localhost/api/public/forms/" + id;
+  try {
+    for await (const line of createInterface({ input: child.stdout })) {
+      if (!line.startsWith("VELOCE:")) continue;
+      const [method, body] = JSON.parse(line.slice(7));
+      expect(method).toBe(seen.length === 0 ? "GET" : "POST");
+      seen.push(method);
+      const params = { params: Promise.resolve({ id }) };
+      if (method === "POST") {
+        expect(JSON.parse(body)).toMatchObject({ email, displayed_subscription: true,
+          analytics_consent: false, attempt_id: expect.any(String) });
+      }
+      const response = method === "GET"
+        ? await form(new NextRequest(url), params)
+        : await POST(new NextRequest(url + "/submit", { method: "POST",
+            headers: { "content-type": "application/json" }, body }), params);
+      const result = await response.json();
+      child.stdin.write(JSON.stringify({ status: response.status, body: result }) + "\n");
+      expect(response.status).toBe(200);
+      if (method === "POST") expect(result).toMatchObject({ ok: true, email_sent: false });
+    }
+    expect(await done).toBe(0);
+    expect(seen).toEqual(["GET","POST"]);
+  } finally {
+    child.stdin.end();
+    await done;
+  }
+}
+
+async function presaleJourney(wordpress: boolean) {
   expect(process.env.GITHUB_ACTIONS).toBe("true");
   expect(process.env.SUPABASE_URL).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
   const db = getSupabaseClient();
@@ -349,17 +394,23 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("LA presale: signup, import, op
     password_hash: "disabled", role: "owner", is_active: true }).throwOnError();
   await db.from("subscriber_lists").insert({ id: list, workspace_id: ws, name: "LA presale" }).throwOnError();
   await db.from("widgets").insert({ id, workspace_id: ws, list_id: list, name: "Tour", slug: id,
-    type: "lead_magnet", download_url: "https://example.invalid/tour.pdf", is_active: true,
+    ...(wordpress ? { type: "newsletter", headline: "LA studio", button_text: "Join list",
+      success_message: "Signup received", size: "large" } :
+      { type: "lead_magnet", download_url: "https://example.invalid/tour.pdf" }), is_active: true,
     subscribe_to_list: true, collect_location: false }).throwOnError();
 
   vi.mocked(sendLeadMagnetEmail).mockClear();
-  const signup = await POST(new NextRequest("http://localhost/api/public/forms/" + id + "/submit", {
-    method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ attempt_id: randomUUID(), email, permission_version: "capture-analytics-v1",
-      displayed_subscription: true, analytics_consent: false }),
-  }), { params: Promise.resolve({ id }) });
-  expect(signup.status).toBe(200);
-  expect(await signup.json()).toMatchObject({ ok: true, email_sent: false });
+  if (wordpress) {
+    await wordpressSignup(id, email);
+  } else {
+    const signup = await POST(new NextRequest("http://localhost/api/public/forms/" + id + "/submit", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ attempt_id: randomUUID(), email, permission_version: "capture-analytics-v1",
+        displayed_subscription: true, analytics_consent: false }),
+    }), { params: Promise.resolve({ id }) });
+    expect(signup.status).toBe(200);
+    expect(await signup.json()).toMatchObject({ ok: true, email_sent: false });
+  }
   expect(sendLeadMagnetEmail).not.toHaveBeenCalled();
 
   const { POST: upload } = await import("../../../app/api/clients/[workspaceId]/subscribers/import/route");
@@ -446,7 +497,12 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("LA presale: signup, import, op
   const { count } = await db.from("campaign_jobs").select("id", { head: true, count: "exact" })
     .eq("campaign_id", campaign.id).throwOnError();
   expect(count).toBe(0);
-}, 30000);
+}
+
+test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("LA presale: signup, import, opt-out, list draft and export agree by address",
+  () => presaleJourney(false), 30000);
+test.runIf(process.env.RC_LOCAL_CAPTURE === "1" && !!process.env.RC_WORDPRESS_UI)(
+  "WordPress block to one workspace: import, opt-out, draft and export", () => presaleJourney(true), 240000);
 
 test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a filtered union across pages using broadcast consent", async () => {
   expect(process.env.GITHUB_ACTIONS).toBe("true");
