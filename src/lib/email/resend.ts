@@ -35,13 +35,18 @@ export class ResendTransport implements EmailTransport {
       } as any, params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : undefined);
 
       if (result.error) {
+        // The SDK returns application_error on network failure or unreadable
+        // responses. Only keyed sends can retry without switching providers.
+        const status = result.error.statusCode;
+        const uncertain = Boolean(params.idempotencyKey) && result.error.name === "application_error"
+          && (!status || status === 408 || status >= 500);
         return {
           success: false,
           statusCode: result.error.statusCode || 0,
           error: {
-            code: RETRYABLE_CODES.has(result.error.name) ? "RATE_LIMITED" : "PROVIDER_ERROR",
+            code: uncertain ? "NETWORK_ERROR" : RETRYABLE_CODES.has(result.error.name) ? "RATE_LIMITED" : "PROVIDER_ERROR",
             message: result.error.message,
-            retryable: RETRYABLE_CODES.has(result.error.name),
+            retryable: uncertain || RETRYABLE_CODES.has(result.error.name),
           },
         };
       }

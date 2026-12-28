@@ -2,6 +2,10 @@
 
 The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
 
+## December 28, 2026
+
+- Treat Resend SDK application errors with no HTTP status, a timeout or an unreadable server error as uncertain for keyed sends. Reuse the existing recipient key and consent checks. Unresolved attempts stay pending for review. Unkeyed sends retain their existing policy.
+
 ## December 27, 2026
 
 - Add a ten-minute, actor-bound receipt for saving reviewed click matches. The server checks membership again and uses a service-only transaction to recheck the actor, campaign, addresses and permissions, then create one static list. Requires the save_click_list migration before rollout. Remove click-list memberships when tracking or marketing permission, confirmation, suppression or address no longer matches. Preserve ordinary list memberships. Recheck the original click list before each email attempt, including recovery. Reject manual additions and SMS sends to click lists.
