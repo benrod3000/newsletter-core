@@ -139,6 +139,17 @@ def restore_drill():
       ORDER BY v.generation) TO STDOUT;""", private=True)
     if len(keys.splitlines()) != 2 or len(registry.splitlines()) != 2:
         raise RuntimeError("Incomplete CI key inventory")
+    # The snapshot is now stale. Consume a pending link on the source.
+    if not challenge:
+        raise RuntimeError("Missing synthetic pre-backup confirmation")
+    expect(run("postgres", f"""SET ROLE service_role;
+      SELECT ci_optout.confirm_email({w},'restore-old@example.invalid','{challenge}',true);""",
+      private=True), "t")
+    # Synthetic external ledger. The backup ends at 40, the independently
+    # known cutoff is 42. No post-snapshot blocks are read from the source.
+    workspace = w.strip("'")
+    ledger = ((41, workspace, "later-optout@example.invalid"),
+              (42, workspace, "last-optout@example.invalid"))
     run("postgres", f"CREATE DATABASE {target} OWNER postgres TEMPLATE template0;", admin=True)
     try:
         run(target, """CREATE SCHEMA IF NOT EXISTS extensions;
@@ -157,6 +168,11 @@ def restore_drill():
           consent_version text, consent_text text, UNIQUE(workspace_id,email));
           GRANT SELECT,INSERT ON public.subscribers TO service_role;""")
         run(target, snapshot + "\n" + trigger + ";")
+        # Quarantine the restored copy before making any service-role requests.
+        expect(run(target, "SELECT count(*) > 0 FROM ci_optout.blocks WHERE challenge IS NOT NULL;"), "t")
+        run(target, """UPDATE ci_optout.blocks SET challenge=NULL,expires_at=NULL
+          WHERE challenge IS NOT NULL OR expires_at IS NOT NULL;""")
+        expect(run(target, "SELECT count(*) FROM ci_optout.blocks WHERE challenge IS NOT NULL OR expires_at IS NOT NULL;"), "0")
         def unavailable():
             run(target, f"""SET ROLE service_role;
             DO $$ BEGIN
@@ -187,16 +203,59 @@ COMMIT;""", private=True)
         hydrate(keys.splitlines()[1])
         unavailable()
         hydrate(keys.splitlines()[0])
+        later = f"""SELECT count(*) FROM ci_optout.blocks WHERE workspace_id={w}
+          AND fingerprint=ANY(ci_optout.tags({w},'later-optout@example.invalid'));"""
+        expect(run(target, later), "0")
+        def reconcile(rows):
+            # For fixed synthetic addresses only. Transfer rows as COPY data.
+            if tuple(row[0] for row in rows) != tuple(range(41, 43)):
+                return False
+            if any(scope != workspace or not address.endswith("@example.invalid")
+                   or any(c in address for c in "\t\n\r\\")
+                   for _, scope, address in rows):
+                return False
+            data = "\n".join(scope + "\t" + addr for _, scope, addr in rows)
+            run(target, """BEGIN;
+CREATE TEMP TABLE pending(workspace_id uuid NOT NULL,address text NOT NULL) ON COMMIT DROP;
+COPY pending FROM STDIN;
+""" + data + """
+\\.
+INSERT INTO ci_optout.blocks(workspace_id,fingerprint)
+  SELECT workspace_id,ci_optout.tag(workspace_id,address) FROM pending ON CONFLICT DO NOTHING;
+COMMIT;""", private=True)
+            return True
+
+        before_replay = run(target, "SELECT count(*) FROM ci_optout.blocks;")
+        for invalid in ((), ledger[:1], ledger[1:], ledger[::-1], (ledger[0], ledger[0]),
+                        (ledger[0], (42, "unknown", ledger[1][2]))):
+            expect(reconcile(invalid), False)
+            expect(run(target, "SELECT count(*) FROM ci_optout.blocks;"), before_replay)
+        expect(reconcile(ledger), True)
+        expect(reconcile(ledger), True)
+        expect(run(target, later), "1")
+        expect(int(run(target, "SELECT count(*) FROM ci_optout.blocks;")), int(before_replay) + 2)
         def imported(address):
             return run(target, f"SET ROLE service_role; SELECT ci_optout.try_import({w},'{address}');")
         expect(imported("RESTORE-OLD@example.invalid"), "blocked")
         expect(imported("after-rotation@example.invalid"), "blocked")
         expect(imported("allowed@example.invalid"), "inserted")
-        action = f"SET ROLE service_role; SELECT ci_optout.confirm_email({w},'restore-old@example.invalid','{challenge}',true);"
+        expect(imported("LATER-OPTOUT@example.invalid"), "blocked")
+        expect(imported("last-optout@example.invalid"), "blocked")
+        print("Independent synthetic ledger passed: incomplete, duplicate, out-of-order and wrong-scope batches refused")
+        def confirm_from_restore(token):
+            return f"SET ROLE service_role; SELECT ci_optout.confirm_email({w},'restore-old@example.invalid','{token}',true);"
+        expect(run(target, confirm_from_restore(challenge), private=True), "f")
+        expect(imported("restore-old@example.invalid"), "blocked")
+        fresh = run(target, f"SET ROLE service_role; SELECT ci_optout.request_email({w},'restore-old@example.invalid');", private=True)
+        if not fresh or fresh == challenge:
+            raise RuntimeError("Expected a fresh recovery confirmation")
+        expect(run(target, confirm_from_restore(challenge), private=True), "f")
+        action = confirm_from_restore(fresh)
         expect(run(target, action, private=True), "t")
         expect(run(target, action, private=True), "f")
         expect(imported("after-rotation@example.invalid"), "blocked")
-        print("Separate database restore passed: missing keys, historical and current blocks, one-use confirmation")
+        expect(imported("later-optout@example.invalid"), "blocked")
+        print("Separate database restore passed: missing keys, historical and current blocks, late opt-out, stale links rejected, fresh one-use confirmation")
     finally:
         run("postgres", f"DROP DATABASE {target};", admin=True)
 
