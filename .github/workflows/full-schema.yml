@@ -122,6 +122,18 @@ jobs:
       - name: Verify contact erasure rollback and concurrent enqueue
         timeout-minutes: 3
         run: python3 scripts/test-contact-erasure.py "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)"
+      - name: Rehearse WordPress.com registration, returning login and MFA on local Supabase
+        timeout-minutes: 3
+        run: |
+          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < scripts/sql/test-wordpress-registration.sql
+          python3 - <<'PY'
+          import json, os, secrets, subprocess
+          config = json.loads(subprocess.check_output(['supabase','status','-o','json']))
+          env = dict(os.environ, RC_WORDPRESS_IDENTITY='1', JWT_SECRET=secrets.token_hex(32),
+                     SUPABASE_URL=config['API_URL'], SUPABASE_SERVICE_ROLE_KEY=config['SERVICE_ROLE_KEY'],
+                     SUPABASE_ANON_KEY=config['ANON_KEY'], SUPABASE_JWT_SECRET=config['JWT_SECRET'])
+          subprocess.run(['npm','test','--','src/lib/__tests__/local-wordpress-registration.test.ts'], env=env, check=True)
+          PY
       - name: Stop disposable project
         if: always()
         run: supabase stop --no-backup
