@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 28, 2026
 
+- Summarize up to three recorded cities among recent contact additions from the existing paged workspace query. Keep region and country distinctions. Omit singletons and withhold the summary if row totals disagree. No extra API request or geocoding.
+
 - Add a count-only email summary for a verified workspace list. Use the same confirmed audience count as broadcast review. Return no member details and withhold inconsistent totals. No changes to delivery or list membership.
 
 - Return aggregate email exclusion reasons with applied radius counts. Use the existing campaign audience IDs across every matching page and count each excluded contact once, prioritizing suppression, missing permission and then confirmation. The summary does not change sending or list membership.
