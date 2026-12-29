@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 29, 2026
 
+- Count distinct local dates for each weekday and hour in Email activity. Repeated events and both occurrences of a fall-back hour on one date count toward one active date. Return aggregate counts only, using the existing event query.
+
 - Report counts of recent contacts with capture form, import or unknown creation markers in the existing workspace analytics query. Exclude the legacy consent backfill from known imports. Missing markers, including imports without a permission assertion, remain unknown. No raw source values, additional queries or consent changes.
 
 ## December 28, 2026
