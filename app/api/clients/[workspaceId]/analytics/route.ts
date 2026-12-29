@@ -1,3 +1,4 @@
+import { contactSources } from "@/lib/contact-sources";
 import { recentCities } from "@/lib/recent-cities";
 import { countCohortEngagement, type EngagementEvent } from "@/lib/analytics-engagement";
 import { currentEmailCoverage } from "@/lib/current-email-coverage";
@@ -128,7 +129,7 @@ export const GET = withWorkspace<{ workspaceId: string }>(
     const windowSubscribers = await fetchAllRows((afterId, pageSize) => {
       let q = supabase
         .from("subscribers")
-        .select("id, created_at, city, region, country")
+        .select("id, created_at, city, region, country, consent_source")
         .eq("workspace_id", workspaceId)
         .gte("created_at", startDate.toISOString())
         .lt("created_at", new Date(now).toISOString())
@@ -321,6 +322,7 @@ export const GET = withWorkspace<{ workspaceId: string }>(
       avg_open_rate: currentSummary.avg_open_rate,
       avg_click_rate: currentSummary.avg_click_rate,
       subscriber_growth: subscriberGrowth,
+      contact_sources: contactSources(windowSubscribers, newSubscribersCount),
       recent_cities: recentCities(windowSubscribers, newSubscribersCount,
         priorCities ? { rows: priorCities, expected: prevNewSubscribers } : undefined),
       top_campaigns: topCampaigns,

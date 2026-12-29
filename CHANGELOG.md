@@ -2,6 +2,10 @@
 
 The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
 
+## December 29, 2026
+
+- Report counts of recent contacts with capture form, import or unknown creation markers in the existing workspace analytics query. Exclude the legacy consent backfill from known imports. Missing markers, including imports without a permission assertion, remain unknown. No raw source values, additional queries or consent changes.
+
 ## December 28, 2026
 
 - Compare featured city additions against the preceding equal window using the same workspace and normalized location fields. Include prior city coverage. Skip comparisons for empty history, more than 10,000 prior additions, query failures or incomplete pages. No schema change.
