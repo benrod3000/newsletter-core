@@ -337,7 +337,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("verified OAuth callbacks share
   }
 }, 30000);
 
-async function wordpressSignup(id: string, email: string) {
+async function wordpressSignup(id: string, email: string, button: boolean) {
   const { spawn } = await import("node:child_process");
   const { createInterface } = await import("node:readline");
   const { GET: form } = await import("../../../app/api/public/forms/[id]/route");
@@ -345,7 +345,7 @@ async function wordpressSignup(id: string, email: string) {
   const child = spawn(root + "/browser/bin/python", ["../scripts/check-wordpress.py"], {
     cwd: root + "/dist",
     env: { NODE_ENV: "test", PATH: process.env.PATH, HOME: process.env.HOME, GITHUB_ACTIONS: "true",
-      CHROME_BIN: process.env.CHROME_BIN, RC_PRESALE_WIDGET: id },
+      CHROME_BIN: process.env.CHROME_BIN, RC_PRESALE_WIDGET: id, RC_PRESALE_BUTTON: button ? "1" : "0" },
     stdio: ["pipe","pipe","inherit"], timeout: 210000,
   });
   const done = new Promise<number | null>(resolve => {
@@ -364,6 +364,7 @@ async function wordpressSignup(id: string, email: string) {
       const params = { params: Promise.resolve({ id }) };
       if (method === "POST") {
         submitted = body;
+        if (button) expect(JSON.parse(body).link_source).toBe("website");
         expect(JSON.parse(body)).toMatchObject({ email, displayed_subscription: true,
           analytics_consent: false, attempt_id: expect.any(String) });
       }
@@ -385,7 +386,7 @@ async function wordpressSignup(id: string, email: string) {
   }
 }
 
-async function presaleJourney(wordpress: boolean) {
+async function presaleJourney(wordpress: boolean, button = false) {
   expect(process.env.GITHUB_ACTIONS).toBe("true");
   expect(process.env.SUPABASE_URL).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
   const db = getSupabaseClient();
@@ -406,10 +407,18 @@ async function presaleJourney(wordpress: boolean) {
   const submit = (body: string) => POST(new NextRequest("http://localhost/api/public/forms/" + id + "/submit", {
     method: "POST", headers: { "content-type": "application/json" }, body,
   }), { params: Promise.resolve({ id }) });
-  const original = wordpress ? await wordpressSignup(id, email) : JSON.stringify({
+  const original = wordpress ? await wordpressSignup(id, email, button) : JSON.stringify({
     attempt_id: randomUUID(), email, permission_version: "capture-analytics-v1",
     displayed_subscription: true, analytics_consent: false,
   });
+  if (button) {
+    const duplicate = await submit(original);
+    expect(duplicate.status).toBe(200);
+    expect(await duplicate.json()).toMatchObject({ ok: true, replayed: true });
+    const saved = await db.from("widget_submissions").select("subscriber_id")
+      .eq("workspace_id", ws).eq("widget_id", id).throwOnError();
+    expect(saved.data).toHaveLength(1);
+  }
   if (!wordpress) {
     const signup = await submit(original);
     expect(signup.status).toBe(200);
@@ -505,6 +514,16 @@ async function presaleJourney(wordpress: boolean) {
     body: JSON.stringify({ token: member(email).unsubscribe_token }),
   }));
   expect(await withdrawal.json()).toMatchObject({ ok: true, removed: true });
+  // Reopen the saved button path after withdrawal using a fresh browser and
+  // a new attempt. A success screen alone cannot establish eligibility.
+  if (button) {
+    const again = await wordpressSignup(id, email, true);
+    expect(JSON.parse(again).attempt_id).not.toBe(JSON.parse(original).attempt_id);
+    const rows = await db.from("subscribers").select("id,suppressed,consent_email_marketing,consent_analytics_tracking")
+      .eq("workspace_id", ws).ilike("email", email).throwOnError();
+    expect(rows.data).toEqual([{ id: member(email).id, suppressed: true,
+      consent_email_marketing: false, consent_analytics_tracking: false }]);
+  }
   const [retry, fresh, file] = await Promise.all([
     submit(original),
     submit(JSON.stringify({ ...JSON.parse(original), attempt_id: randomUUID(), email: email.toUpperCase() })),
@@ -519,7 +538,7 @@ async function presaleJourney(wordpress: boolean) {
   expect(sendLeadMagnetEmail).not.toHaveBeenCalled();
   const submissions = await db.from("widget_submissions").select("subscriber_id")
     .eq("workspace_id", ws).eq("widget_id", id).throwOnError();
-  expect(submissions.data.map(row => row.subscriber_id)).toEqual([member(email).id, member(email).id]);
+  expect(submissions.data.map(row => row.subscriber_id)).toEqual(Array(button ? 3 : 2).fill(member(email).id));
   const after = await db.from("subscribers").select("id,suppressed,consent_email_marketing")
     .eq("workspace_id", ws).ilike("email", email).throwOnError();
   expect(after.data).toEqual([{ id: member(email).id, suppressed: true, consent_email_marketing: false }]);
@@ -540,6 +559,9 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("LA presale: signup, import, op
   () => presaleJourney(false), 30000);
 test.runIf(process.env.RC_LOCAL_CAPTURE === "1" && !!process.env.RC_WORDPRESS_UI)(
   "WordPress block to one workspace: import, opt-out, draft and export", () => presaleJourney(true), 240000);
+test.runIf(process.env.RC_LOCAL_CAPTURE === "1" && !!process.env.RC_WORDPRESS_UI)(
+  "WordPress native button: replay once, withdraw and revisit without restoring permission",
+  () => presaleJourney(true, true), 420000);
 
 test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a filtered union across pages using broadcast consent", async () => {
   expect(process.env.GITHUB_ACTIONS).toBe("true");
