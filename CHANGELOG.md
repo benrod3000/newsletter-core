@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 29, 2026
 
+- Stage the WordPress.com Connect identity checks for profile-only tokens, verified email and explicit account linking. This module has no public endpoint, database writes or session creation. Activation still requires provider configuration, a verified profile response and browser-bound single-use state storage.
+
 - Respect the form owner’s device location setting before resolving coordinates or matching retry payloads. IP-only forms ignore device coordinates from old clients. Existing forms keep their behavior without a migration.
 
 - Count distinct local dates for each weekday and hour in Email activity. Repeated events and both occurrences of a fall-back hour on one date count toward one active date. Return aggregate counts only, using the existing event query.
