@@ -552,7 +552,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a fil
   await db.from("clients").insert({id:ws,org_id:org,name:"Tour",slug:ws,sandbox_mode:true}).throwOnError();
   await db.from("workspace_users").insert({id:user,workspace_id:ws,email:owner,password_hash:"disabled",
     role:"owner",is_active:true}).throwOnError();
-  const common = {workspace_id:ws,latitude:34.0522,longitude:-118.2437,
+  const common = {workspace_id:ws,city:"Los Angeles",region:"CA",latitude:34.0522,longitude:-118.2437,
     confirmed:true,consent_email_marketing:true,suppressed:false,consented_at:new Date().toISOString()};
   await db.from("subscribers").insert([
     {...common,email:"fan1@example.invalid"}, {...common,email:"fan2@example.invalid"},
@@ -560,7 +560,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a fil
     {...common,email:"fan4@example.invalid",consent_email_marketing:false},
     {...common,email:"fan6@example.invalid",confirmed:false},
     {...common,email:"different@example.invalid"},
-    {...common,email:"fan5@example.invalid",latitude:40.7,longitude:-74}
+    {...common,email:"fan5@example.invalid",city:null,latitude:40.7,longitude:-74}
   ]).throwOnError();
   const token = createClientJWT(ws,user,owner,"owner");
   async function read(query:string) {
@@ -570,6 +570,12 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a fil
     expect(result.status).toBe(200);
     return result.json();
   }
+  const { GET: overview } = await import("../../../app/api/clients/[workspaceId]/analytics/route");
+  const report = await overview(new NextRequest("http://localhost/api/clients/"+ws+"/analytics",{
+    headers:{ Authorization:"Bearer "+token }}), {params:Promise.resolve({workspaceId:ws})});
+  expect(report.status).toBe(200);
+  expect(await report.json()).toMatchObject({data:{new_subscribers:7,
+    recent_cities:{labeled:6,top:[{label:"Los Angeles, CA",count:6}]}}});
   const filtered = await read("search=fan&include_email_reach=1&offset=1");
   expect(filtered.subscribers).toHaveLength(1);
   expect(filtered).toMatchObject({total:5,email_eligible:2,
