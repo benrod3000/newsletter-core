@@ -552,7 +552,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a fil
   await db.from("clients").insert({id:ws,org_id:org,name:"Tour",slug:ws,sandbox_mode:true}).throwOnError();
   await db.from("workspace_users").insert({id:user,workspace_id:ws,email:owner,password_hash:"disabled",
     role:"owner",is_active:true}).throwOnError();
-  const common = {workspace_id:ws,city:"Los Angeles",region:"CA",latitude:34.0522,longitude:-118.2437,
+  const common = {workspace_id:ws,created_at:new Date(Date.now()-86400000).toISOString(),city:"Los Angeles",region:"CA",latitude:34.0522,longitude:-118.2437,
     confirmed:true,consent_email_marketing:true,suppressed:false,consented_at:new Date().toISOString()};
   await db.from("subscribers").insert([
     {...common,email:"fan1@example.invalid"}, {...common,email:"fan2@example.invalid"},
