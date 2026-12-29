@@ -109,6 +109,32 @@ export async function confirmAndContinue(
   return response;
 }
 
+// Private preview only. A returning callback sets a one-use cookie and
+// redirects to a fixed local path. Credentials are issued only on redemption.
+export async function finishWordPressPreview(
+  req: Request,
+  origin: string,
+  flow: Pick<ReturnType<typeof wordpressFlow>, "finishCallback">,
+) {
+  if (!origin.startsWith("https://") || new URL(req.url).origin !== origin)
+    throw new Error("Invalid preview origin");
+  const key = randomBytes(32).toString("hex");
+  const result = await flow.finishCallback(req, (browser) =>
+    handoffDigest(origin, browser, key),
+  );
+  if (result.step === "confirm-signup") return result;
+  if (result.step !== "exchange") throw new Error("Cannot continue sign-in");
+  return new Response(null, {
+    status: 303,
+    headers: {
+      Location: "/oauth/wordpress/continue",
+      "Cache-Control": "private, no-store",
+      "Referrer-Policy": "no-referrer",
+      "Set-Cookie": exchangeCookie + "=" + key + flags + "60",
+    },
+  });
+}
+
 export async function exchangeSignup(
   req: Request,
   origin: string,

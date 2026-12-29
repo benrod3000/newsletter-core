@@ -62,6 +62,75 @@ begin
     return jsonb_build_object('id',m.id,'workspace_id',m.workspace_id,'role',m.role,
       'email',m.email,'is_active',m.is_active,'totp_enabled',m.totp_enabled);
   end if;
+  -- Returning members use the same one-time exchange. Bind the original
+  -- membership and check it again at redemption, including current MFA.
+  if op='prepare_login' then
+    if coalesce(payload->>'handoff','') !~ '^[0-9a-f]{64}
+    if coalesce(payload->>'handoff','') !~ '^[0-9a-f]{64}$'
+      then return 'false'; end if;
+    if d is null or d !~ '^[0-9a-f]{64}$' or sub is null or sub !~ '^[1-9][0-9]{0,15}$'
+      or addr is null or length(addr)>254 or addr !~ '^[^@[:space:]]+@[^@[:space:]]+[.][^@[:space:]]+$'
+      or label is null or length(label) not between 1 and 80 or label ~ '[[:cntrl:]]'
+      then return 'false'; end if;
+    delete from wordpress_private.attempts where digest=d and expires>clock_timestamp();
+    if not found then return 'false'; end if;
+    perform pg_advisory_xact_lock(hashtextextended('oauth-member:' || addr,0));
+    if exists(select from public.workspace_users where lower(btrim(email))=addr)
+       or exists(select from wordpress_private.links where subject=sub)
+       then return 'false'; end if;
+    begin
+      insert into public.organizations(name) values(label) returning id into organization;
+      insert into public.clients(name,slug,org_id) values(label,'wp-' || gen_random_uuid()::text,organization)
+        returning id into workspace;
+      insert into public.workspace_users(workspace_id,email,password_hash,role,is_active)
+        values(workspace,addr,'oauth:' || gen_random_uuid()::text,'owner',true) returning * into m;
+      insert into wordpress_private.links(subject,member,tenant) values(sub,m.id,workspace);
+        delete from wordpress_private.signup_handoffs where expires<=clock_timestamp();
+        insert into wordpress_private.signup_handoffs(digest,subject,member,tenant,email_hash)
+          values(payload->>'handoff',sub,m.id,workspace,sha256(convert_to(addr,'UTF8')));
+    exception when unique_violation then return 'false';
+    end;
+    return 'true';
+  end if;
+  if op='lookup' then
+    select u.* into m from wordpress_private.links l join public.workspace_users u
+      on u.id=l.member and u.workspace_id=l.tenant where l.subject=sub;
+    if found then
+      if lower(btrim(m.email)) is distinct from addr then return '"unavailable"'; end if;
+      return jsonb_build_object('id',m.id,'workspace_id',m.workspace_id,'role',m.role,
+        'email',m.email,'is_active',m.is_active,'totp_enabled',m.totp_enabled);
+    end if;
+    if exists(select from wordpress_private.links where subject=sub) then return '"unavailable"'; end if;
+    return to_jsonb(exists(select from public.workspace_users where lower(btrim(email))=addr));
+  end if;
+  return null;
+end;
+$$;
+revoke all on function public.wordpress_identity_action(text,jsonb) from public, anon, authenticated;
+grant execute on function public.wordpress_identity_action(text,jsonb) to service_role;
+
+do $$
+begin
+  if has_function_privilege('anon','public.wordpress_identity_action(text,jsonb)','execute')
+    or has_function_privilege('authenticated','public.wordpress_identity_action(text,jsonb)','execute') then
+    raise exception 'WordPress identity operations must remain server-only';
+  end if;
+end;
+$$;
+notify pgrst, 'reload schema';
+commit;
+
+      then return 'false'; end if;
+    delete from wordpress_private.signup_handoffs where expires<=clock_timestamp();
+    insert into wordpress_private.signup_handoffs(digest,subject,member,tenant,email_hash)
+      select payload->>'handoff',l.subject,l.member,l.tenant,sha256(convert_to(addr,'UTF8'))
+      from wordpress_private.links l join public.workspace_users u
+        on u.id=l.member and u.workspace_id=l.tenant
+      where l.subject=sub and l.member::text=payload->>'member'
+        and l.tenant::text=payload->>'tenant' and lower(btrim(u.email))=addr and u.is_active
+      on conflict do nothing;
+    return to_jsonb(found);
+  end if;
   if op='signup' then
     if coalesce(payload->>'handoff','') !~ '^[0-9a-f]{64}$'
       then return 'false'; end if;

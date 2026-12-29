@@ -6,6 +6,7 @@ import { chromium } from "playwright";
 import { wordpressFlow } from "../../src/lib/wordpress-flow";
 import {
   confirmAndContinue,
+  finishWordPressPreview,
   exchangeSignup,
 } from "../../src/lib/wordpress-registration";
 
@@ -56,7 +57,7 @@ test("a browser can confirm once on the callback site and recover after cookie l
   let exchanges = 0,
     attempts = 0,
     redemptions = 0;
-  let proof, callback, submitted, seenCookie;
+  let lastExchange, proof, callback, submitted, seenCookie;
   const server = createServer(
     {
       key: await readFile(process.env.RUNNER_TEMP + "/key.pem"),
@@ -105,19 +106,15 @@ test("a browser can confirm once on the callback site and recover after cookie l
         }
         if (origin + path === redirectUri) {
           try {
-            proof = await flow.finishCallback(
+            proof = await finishWordPressPreview(
               new Request(url, { headers }),
-              "login",
+              origin,
+              flow,
             );
           } catch {
             return html('<a href="/start">Restart</a>');
           }
-          if (proof.step === "signed-in") {
-            // Keep returning credentials server-side. Only signup uses the preview SPA handoff.
-            return html("<p>Welcome back</p>", {
-              "Set-Cookie": flow.clearCookie,
-            });
-          }
+          if (proof instanceof Response) return await send(proof);
           callback = url.href;
           return await send(wordpressConfirmation(proof, "test-key"));
         }
@@ -146,7 +143,10 @@ test("a browser can confirm once on the callback site and recover after cookie l
           }
           if (path === "/api/auth/oauth/wordpress/exchange") {
             const result = await exchangeSignup(request, origin, flow);
-            if (result.ok) redemptions++;
+            if (result.ok) {
+              redemptions++;
+              lastExchange = request;
+            }
             return await send(result);
           }
         }
@@ -279,7 +279,7 @@ test("a browser can confirm once on the callback site and recover after cookie l
       expect.soft(error.message, "Cross-site probe must complete").toBe("");
     }
     expect((await member()).length).toBe(0);
-    const data = Promise.all(
+    const watchDashboard = () => Promise.all(
       ["analytics", "activity"].map((name) =>
         page.waitForResponse(
           (response) => new URL(response.url()).pathname.endsWith("/" + name),
@@ -287,6 +287,7 @@ test("a browser can confirm once on the callback site and recover after cookie l
         ),
       ),
     );
+    const data = watchDashboard();
     await button.click();
     await page.locator("#dashboard-main").waitFor({ timeout: 12000 });
     expect(page.url()).toBe(origin + "/dashboard");
@@ -335,28 +336,31 @@ test("a browser can confirm once on the callback site and recover after cookie l
     await page.evaluate(() => localStorage.clear());
     await click("Restart");
     await click("Connect");
+    const returning = watchDashboard();
     await click("Return");
-    await page.getByText("Welcome back").waitFor();
-    expect(proof.step).toBe("signed-in");
-    expect(verifyClientJWT(proof.token)).toMatchObject({
+    await page.locator("#dashboard-main").waitFor({ timeout: 12000 });
+    expect(page.url()).toBe(origin + "/dashboard");
+    const session = await page.evaluate(
+      () => JSON.parse(localStorage.getItem("auth-storage")).state,
+    );
+    expect(session.workspaceId).toBe(owner.workspace_id);
+    expect(verifyClientJWT(session.token)).toMatchObject({
       userId: owner.id,
       workspaceId: owner.workspace_id,
       email: owner.email,
       role: "owner",
       aud: "session",
     });
-    const access = await analytics(
-      new NextRequest(
-        origin + "/api/clients/" + owner.workspace_id + "/analytics",
-        { headers: { authorization: "Bearer " + proof.token } },
-      ),
-      { params: Promise.resolve({ workspaceId: owner.workspace_id }) },
-    );
-    expect(access.status).toBe(200);
+    for (const response of await returning) {
+      expect(response.status()).toBe(200);
+      expect(new URL(response.url()).pathname).toContain("/" + owner.workspace_id + "/");
+    }
+    // Reuse the exact original cookies, even though Chromium cleared them.
+    expect((await exchangeSignup(lastExchange, origin, flow)).status).toBe(403);
     expect(await member()).toEqual([owner]);
     expect(exchanges).toBe(2);
     expect(attempts).toBe(1);
-    expect(redemptions).toBe(1);
+    expect(redemptions).toBe(2);
     expect(
       (await context.cookies(origin)).filter((c) =>
         c.name.startsWith("__Host-veloce-wp"),
