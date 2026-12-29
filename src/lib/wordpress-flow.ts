@@ -5,7 +5,8 @@ import { createClientJWT } from "./jwt";
 import { isDemoAccount } from "./demo";
 
 type Client = Parameters<typeof wordpressIdentity>[0];
-type Action = "begin" | "consume" | "lookup" | "signup" | "redeem_signup";
+type LoginMode = "decision" | "login" | ((browser: string) => string);
+type Action = "begin" | "consume" | "lookup" | "signup" | "prepare_login" | "redeem_signup";
 type Store = (op: Action, payload: Record<string, string>) => Promise<Json>;
 
 // Internal only. The store is supplied by the disposable database test.
@@ -58,7 +59,7 @@ export function wordpressFlow(run: Store, client: Client) {
   async function finish(
     params: URLSearchParams,
     browser: string,
-    issueLogin = false,
+    mode: LoginMode,
   ) {
     if (!/^[a-f0-9]{64}$/.test(browser))
       throw new Error("Invalid sign-in attempt");
@@ -109,7 +110,19 @@ export function wordpressFlow(run: Store, client: Client) {
     // Never provision by email or mint login credentials on the linking path.
     if (decision.step !== "require-totp" && decision.step !== "continue-login")
       return { step: "unavailable" as const };
-    if (!issueLogin) return decision;
+    if (mode === "decision") return decision;
+    if (typeof mode === "function") {
+      const handoff = mode(browser);
+      if (!/^[a-f0-9]{64}$/.test(handoff) || isDemoAccount(email))
+        return { step: "unavailable" as const };
+      const accepted = await run("prepare_login", {
+        subject, email, handoff, member: row.id, tenant: row.workspace_id,
+      });
+      return accepted === true
+        ? { step: "exchange" as const }
+        : { step: "unavailable" as const };
+    }
+    if (mode !== "login") return { step: "unavailable" as const };
     return issueCredentials(membership, email);
   }
   function issueCredentials(
@@ -161,7 +174,7 @@ export function wordpressFlow(run: Store, client: Client) {
     // Rehearsals default to decisions without issuing credentials.
     async finishCallback(
       request: Request,
-      mode: "decision" | "login" = "decision",
+      mode: LoginMode = "decision",
     ) {
       const url = new URL(request.url);
       const cookies = (request.headers.get("cookie") ?? "")
@@ -181,7 +194,7 @@ export function wordpressFlow(run: Store, client: Client) {
       ) {
         throw new Error("Invalid sign-in attempt");
       }
-      return finish(url.searchParams, browser, mode === "login");
+      return finish(url.searchParams, browser, mode);
     },
 
     // Internal only. A future HTTP handler must require same-origin POST,

@@ -62,6 +62,21 @@ begin
     return jsonb_build_object('id',m.id,'workspace_id',m.workspace_id,'role',m.role,
       'email',m.email,'is_active',m.is_active,'totp_enabled',m.totp_enabled);
   end if;
+  -- Returning members use the same one-time exchange. Bind the original
+  -- membership and check it again at redemption, including current MFA.
+  if op='prepare_login' then
+    if coalesce(payload->>'handoff','') !~ '^[0-9a-f]{64}$'
+      then return 'false'; end if;
+    delete from wordpress_private.signup_handoffs where expires<=clock_timestamp();
+    insert into wordpress_private.signup_handoffs(digest,subject,member,tenant,email_hash)
+      select payload->>'handoff',l.subject,l.member,l.tenant,sha256(convert_to(addr,'UTF8'))
+      from wordpress_private.links l join public.workspace_users u
+        on u.id=l.member and u.workspace_id=l.tenant
+      where l.subject=sub and l.member::text=payload->>'member'
+        and l.tenant::text=payload->>'tenant' and lower(btrim(u.email))=addr and u.is_active
+      on conflict do nothing;
+    return to_jsonb(found);
+  end if;
   if op='signup' then
     if coalesce(payload->>'handoff','') !~ '^[0-9a-f]{64}$'
       then return 'false'; end if;
