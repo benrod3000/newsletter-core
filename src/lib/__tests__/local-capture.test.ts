@@ -552,10 +552,10 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a fil
   await db.from("clients").insert({id:ws,org_id:org,name:"Tour",slug:ws,sandbox_mode:true}).throwOnError();
   await db.from("workspace_users").insert({id:user,workspace_id:ws,email:owner,password_hash:"disabled",
     role:"owner",is_active:true}).throwOnError();
-  const common = {workspace_id:ws,created_at:new Date(Date.now()-86400000).toISOString(),city:"Los Angeles",region:"CA",latitude:34.0522,longitude:-118.2437,
+  const common = {workspace_id:ws,consent_source:null,created_at:new Date(Date.now()-86400000).toISOString(),city:"Los Angeles",region:"CA",latitude:34.0522,longitude:-118.2437,
     confirmed:true,consent_email_marketing:true,suppressed:false,consented_at:new Date().toISOString()};
   await db.from("subscribers").insert([
-    {...common,email:"fan1@example.invalid"}, {...common,email:"fan2@example.invalid"},
+    {...common,email:"fan1@example.invalid",consent_source:"widget:signup"}, {...common,email:"fan2@example.invalid",consent_source:"import:owner@example.invalid"},
     {...common,email:"fan3@example.invalid",suppressed:true,consent_email_marketing:false},
     {...common,email:"fan4@example.invalid",consent_email_marketing:false},
     {...common,email:"fan6@example.invalid",confirmed:false},
@@ -577,6 +577,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a fil
     headers:{ Authorization:"Bearer "+token }}), {params:Promise.resolve({workspaceId:ws})});
   expect(report.status).toBe(200);
   expect(await report.json()).toMatchObject({data:{new_subscribers:7,
+    contact_sources:{forms:1,imports:1,unknown:5},
     recent_cities:{labeled:6,previous_labeled:1,top:[{label:"Los Angeles, CA",count:6,previous:1}]}}});
   const filtered = await read("search=fan&include_email_reach=1&offset=1");
   expect(filtered.subscribers).toHaveLength(1);
