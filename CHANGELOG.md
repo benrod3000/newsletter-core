@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 28, 2026
 
+- Compare featured city additions against the preceding equal window using the same workspace and normalized location fields. Include prior city coverage. Skip comparisons for empty history, more than 10,000 prior additions, query failures or incomplete pages. No schema change.
+
 - Summarize up to three recorded cities among recent contact additions from the existing paged workspace query. Keep region and country distinctions. Omit singletons and withhold the summary if row totals disagree. No extra API request or geocoding.
 
 - Add a count-only email summary for a verified workspace list. Use the same confirmed audience count as broadcast review. Return no member details and withhold inconsistent totals. No changes to delivery or list membership.
