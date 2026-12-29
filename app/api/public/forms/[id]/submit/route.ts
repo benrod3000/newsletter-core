@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
 import { readFormIpContext, formIpSnapshot } from "@/lib/form-ip-context";
-import { resolveFormLocation } from "@/lib/form-location";
+import { resolveFormLocation, applyDeviceLocationSetting } from "@/lib/form-location";
 import { rateLimit } from "@/lib/rate-limit";
 import { isDisposableEmail } from "@/lib/disposable-emails";
 import { verifyTurnstileToken } from "@/lib/turnstile";
@@ -199,6 +199,8 @@ export async function POST(
 
   // Capture trusted edge context without an external IP lookup. Respect existing
   // forms that explicitly disabled collection; device coordinates remain optional.
+  // Older embeds may still submit coordinates after the owner turns the prompt off.
+  applyDeviceLocationSetting(widget.fields, body);
   const ipContext = widget.collect_location ? readFormIpContext(req.headers) : null;
   const { submission: submissionGeo, contact: contactGeo, locationSource } = await resolveFormLocation(
     widget.collect_location, body, async () => ipContext?.location ?? null
