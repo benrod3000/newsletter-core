@@ -48,3 +48,15 @@ export async function resolveFormLocation(
     : { ...submission };
   return { submission, contact, locationSource };
 }
+
+/** Remove device data before resolving the location or fingerprinting a retry. */
+export function applyDeviceLocationSetting(fields: unknown, body: {
+  device_location_consent?: boolean; browser_latitude?: number; browser_longitude?: number
+}) {
+  const setting = (fields as { device_location?: { enabled?: boolean } } | null)?.device_location;
+  if (setting?.enabled === false) {
+    delete body.device_location_consent;
+    delete body.browser_latitude;
+    delete body.browser_longitude;
+  }
+}

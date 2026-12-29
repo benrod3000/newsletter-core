@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { resolveFormLocation } from "./form-location";
+import { resolveFormLocation, applyDeviceLocationSetting } from "./form-location";
 
 const ipGeo = { latitude: 40, longitude: -105, postal_code: "80301", country: "US", region: "Colorado", city: "Boulder" };
 
@@ -55,4 +55,19 @@ describe("capture form location", () => {
     expect(result.contact.longitude).toBeNull();
     expect(result.locationSource).toBe("unavailable");
   });
+});
+
+it("ignores stale device coordinates in IP-only mode, including for retries", async () => {
+  const body = { device_location_consent: true, browser_latitude: 10, browser_longitude: 20 };
+  applyDeviceLocationSetting({device_location:{enabled:false}},body);
+  expect(body).toEqual({});
+  const result = await resolveFormLocation(true,body,async () => ipGeo);
+  expect(result.locationSource).toBe("ip_estimate");
+  expect(result.contact).toMatchObject(ipGeo);
+});
+
+it("leaves legacy location settings and explicit visitor consent intact", async () => {
+  const body = { device_location_consent: true, browser_latitude: 10, browser_longitude: 20 };
+  applyDeviceLocationSetting({},body);
+  expect((await resolveFormLocation(true, body, async () => ipGeo)).locationSource).toBe("browser_reported");
 });
