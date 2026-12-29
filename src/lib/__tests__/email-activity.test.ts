@@ -31,3 +31,20 @@ it("rejects invalid metrics and time zones", async () => {
   expect((await run("metric=other")).status).toBe(400);
   expect((await run("timeZone=unknown/zone")).status).toBe(400);
 });
+
+it("counts the repeated Los Angeles 1am hour once per Sunday, including across UTC dates", async () => {
+  mocks.rows = ["2026-11-01T08:15:00Z","2026-11-01T09:30:00Z","2026-11-08T09:10:00Z"]
+    .map(occurred_at => ({ occurred_at }));
+  const data = await (await run("metric=click&timeZone=America/Los_Angeles")).json();
+  expect(data.matrix[0].counts[1]).toBe(3);
+  expect(data.matrix[0].activeDates[1]).toBe(2);
+  expect(data.matrix[0].activeDates[2]).toBe(0);
+});
+
+it("groups dates after applying the legacy offset", async () => {
+  mocks.rows = ["2026-01-05T01:00:00Z","2026-01-05T01:10:00Z","2026-01-12T01:55:00Z"]
+    .map(occurred_at => ({ occurred_at }));
+  const data = await (await run("tzOffset=480")).json();
+  expect(data.matrix[0].activeDates[17]).toBe(2);
+  expect(data.matrix[1].activeDates[1]).toBe(0);
+});
