@@ -101,6 +101,7 @@ const identity = {
 const member = {
   id: "m",
   workspace_id: "w",
+  email: "test@example.invalid",
   is_active: true,
   totp_enabled: true,
   role: "editor",
@@ -192,6 +193,6 @@ it("does not attach a second profile with the same email or use an email change 
       { ...identity, email: "changed@example.invalid" },
       directory,
     ),
-  ).toEqual({ step: "require-totp", membershipId: "m", workspaceId: "w" });
+  ).toEqual({ step: "unavailable" });
   expect(directory.emailInUse).toHaveBeenCalledTimes(1);
 });

@@ -118,6 +118,7 @@ export function wordpressIdentity(client: Client) {
 type Membership = {
   id: string;
   workspace_id: string;
+  email: string;
   is_active: boolean;
   totp_enabled: boolean;
   role: string;
@@ -153,6 +154,8 @@ export async function wordpressNextStep(
     member?.is_active !== true ||
     !member.id ||
     !member.workspace_id ||
+    typeof member.email !== "string" ||
+    member.email.trim().toLowerCase() !== identity.email.trim().toLowerCase() ||
     !["owner", "editor", "viewer"].includes(member.role) ||
     typeof member.totp_enabled !== "boolean"
   ) {
