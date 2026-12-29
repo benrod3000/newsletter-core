@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 29, 2026
 
+- Add an isolated WordPress.com signup and returning login rehearsal. CI supplies the identity store on disposable Supabase and simulates the provider. No production migration, public login route or change to existing providers.
+
 - Stage the WordPress.com Connect identity checks for profile-only tokens, verified email and explicit account linking. This module has no public endpoint, database writes or session creation. Activation still requires provider configuration, a verified profile response and browser-bound single-use state storage.
 
 - Respect the form owner’s device location setting before resolving coordinates or matching retry payloads. IP-only forms ignore device coordinates from old clients. Existing forms keep their behavior without a migration.
