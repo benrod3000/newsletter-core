@@ -13,3 +13,14 @@ it("omits singletons and uses a stable order for ties", () => {
   expect(recentCities(rows,4)).toBeNull();
   expect(recentCities([...rows,...rows],8)?.top.map(x=>x.label)).toEqual(["Austin","Boston","Chicago"]);
 });
+
+it("compares the same city across periods even outside the former top three", () => {
+  const rows = ["Vista","Vista","Boston","Boston"].map(city=>({city,region:"CA"}));
+  const prior = [...["A","B","C"].flatMap(city=>[{city},{city}]),
+    {city:" vista ",region:"ca"},{city:"Boston",region:"MA"},{city:""}];
+  expect(recentCities(rows,4,{rows:prior,expected:9})).toEqual({
+    labeled:4,previous_labeled:8,top:[
+      {label:"Boston, CA",count:2,previous:0},{label:"Vista, CA",count:2,previous:1}
+    ]});
+  expect(recentCities(rows,4,{rows:prior,expected:10})).toEqual(recentCities(rows,4));
+});

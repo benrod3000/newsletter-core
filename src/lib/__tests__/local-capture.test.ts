@@ -560,7 +560,9 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a fil
     {...common,email:"fan4@example.invalid",consent_email_marketing:false},
     {...common,email:"fan6@example.invalid",confirmed:false},
     {...common,email:"different@example.invalid"},
-    {...common,email:"fan5@example.invalid",city:null,latitude:40.7,longitude:-74}
+    {...common,email:"fan5@example.invalid",city:null,latitude:40.7,longitude:-74},
+    {...common,email:"prior@example.invalid",latitude:null,longitude:null,
+      created_at:new Date(Date.now()-20*86400000).toISOString()}
   ]).throwOnError();
   const token = createClientJWT(ws,user,owner,"owner");
   async function read(query:string) {
@@ -575,7 +577,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a fil
     headers:{ Authorization:"Bearer "+token }}), {params:Promise.resolve({workspaceId:ws})});
   expect(report.status).toBe(200);
   expect(await report.json()).toMatchObject({data:{new_subscribers:7,
-    recent_cities:{labeled:6,top:[{label:"Los Angeles, CA",count:6}]}}});
+    recent_cities:{labeled:6,previous_labeled:1,top:[{label:"Los Angeles, CA",count:6,previous:1}]}}});
   const filtered = await read("search=fan&include_email_reach=1&offset=1");
   expect(filtered.subscribers).toHaveLength(1);
   expect(filtered).toMatchObject({total:5,email_eligible:2,

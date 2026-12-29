@@ -138,6 +138,21 @@ export const GET = withWorkspace<{ workspaceId: string }>(
       return q;
     });
 
+    // Keep the optional comparison bounded and independent of the growth chart.
+    const historyLimit = 10000;
+    const priorCities = newSubscribers >= 2 && prevNewSubscribersCount != null &&
+      prevNewSubscribersCount > 0 && prevNewSubscribersCount <= historyLimit
+      ? await fetchAllRows((afterId, pageSize) => {
+          let q = supabase.from("subscribers").select("id, city, region, country")
+            .eq("workspace_id", workspaceId)
+            .gte("created_at", priorStartDate.toISOString())
+            .lt("created_at", startDate.toISOString())
+            .order("id", { ascending: true }).limit(pageSize);
+          if (afterId) q = q.gt("id", afterId);
+          return q;
+        }, { hardCap: historyLimit }).catch(() => null)
+      : null;
+
     for (const row of windowSubscribers) {
       if (!row.created_at) continue;
       const key = new Date(row.created_at).toISOString().slice(0, 10);
@@ -306,7 +321,8 @@ export const GET = withWorkspace<{ workspaceId: string }>(
       avg_open_rate: currentSummary.avg_open_rate,
       avg_click_rate: currentSummary.avg_click_rate,
       subscriber_growth: subscriberGrowth,
-      recent_cities: recentCities(windowSubscribers, newSubscribersCount),
+      recent_cities: recentCities(windowSubscribers, newSubscribersCount,
+        priorCities ? { rows: priorCities, expected: prevNewSubscribers } : undefined),
       top_campaigns: topCampaigns,
       previous: {
         new_subscribers: prevNewSubscribers,

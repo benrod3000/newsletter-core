@@ -1,8 +1,7 @@
 type Location = { city?: string | null; region?: string | null; country?: string | null }
 
 // Use recorded labels only. A city is neither a coordinate nor permission to send.
-export function recentCities(rows: Location[], expected: number | null) {
-  if (expected == null || rows.length !== expected) return null;
+function groupCities(rows: Location[]) {
   const places = new Map<string, { label: string; count: number }>();
   let labeled = 0;
   for (const row of rows) {
@@ -15,7 +14,18 @@ export function recentCities(rows: Location[], expected: number | null) {
     else places.set(key, { label: parts.filter(Boolean).join(", "), count: 1 });
     labeled++;
   }
-  const top = [...places.values()].filter(place => place.count >= 2)
-    .sort((a,b) => b.count - a.count || a.label.localeCompare(b.label, "en")).slice(0,3);
-  return top.length ? { labeled, top } : null;
+  return { places, labeled };
+}
+
+export function recentCities(rows: Location[], expected: number | null,
+  prior?: { rows: Location[]; expected: number }) {
+  if (expected == null || rows.length !== expected) return null;
+  const { places, labeled } = groupCities(rows);
+  const history = prior && prior.rows.length === prior.expected ? groupCities(prior.rows) : null;
+  const top = [...places.entries()].filter(([, place]) => place.count >= 2)
+    .sort(([, a], [, b]) => b.count - a.count || a.label.localeCompare(b.label, "en"))
+    .slice(0, 3).map(([key, place]) => history
+      ? { ...place, previous: history.places.get(key)?.count ?? 0 }
+      : place);
+  return top.length ? { labeled, top, ...(history && { previous_labeled: history.labeled }) } : null;
 }
