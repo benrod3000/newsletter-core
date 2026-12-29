@@ -614,6 +614,10 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a fil
   const campaign = await created.json();
   expect(campaign).toMatchObject({ audience, status: "draft", sent_count: 0 });
   async function checkEstimate(count: number) {
+    const reach = await members.GET(request("/subscriber-lists/" + list.id + "/members?summary=email"), byId(list.id));
+    expect(reach.status).toBe(200);
+    expect(reach.headers.get("cache-control")).toContain("no-store");
+    expect(await reach.json()).toEqual({ workspace_id: ws, list_id: list.id, total: 5, email_eligible: count });
     const review = await estimate(request("/campaigns/" + campaign.id + "/audience-estimate"), byId(campaign.id));
     expect(review.status).toBe(200);
     expect(await review.json()).toMatchObject({ count, audience, filters: { list_id: list.id } });

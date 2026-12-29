@@ -1,3 +1,4 @@
+import { getSupabaseClient } from "@/lib/supabase";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { withWorkspace } from "@/lib/with-workspace";
@@ -141,6 +142,26 @@ export const GET = withWorkspace<{ workspaceId: string; id: string }>(
       return NextResponse.json({ error: "Failed to load list" }, { status: 500 });
     }
     if (!list) return NextResponse.json({ error: "List not found" }, { status: 404 });
+
+    // Count only after the scoped list lookup. Never return a page of personal
+    // data when the composer just needs to show current list reach.
+    if (url.searchParams.get("summary") === "email") {
+      const headers = { "Cache-Control": "private, no-store" };
+      const [members, eligible] = await Promise.all([
+        db.from("subscriber_list_memberships").select("subscriber_id", { count: "exact", head: true })
+          .eq("workspace_id", ctx.workspaceId).eq("list_id", listId),
+        getSupabaseClient().rpc("count_campaign_recipients", {
+          p_workspace: ctx.workspaceId, p_list_id: listId, p_audience: "confirmed", p_channel: "email",
+        }),
+      ]);
+      const total = members.count;
+      const count = eligible.data;
+      if (members.error || eligible.error || total == null || !Number.isSafeInteger(total) ||
+          !Number.isSafeInteger(count) || count == null || count < 0 || count > total) {
+        return NextResponse.json({ error: "List reach unavailable" }, { status: 503, headers });
+      }
+      return NextResponse.json({ workspace_id: ctx.workspaceId, list_id: listId, total, email_eligible: count }, { headers });
+    }
 
     // Embedded rather than two round trips. The FK from memberships to
     // subscribers lets PostgREST return the subscriber inline, and the count is
