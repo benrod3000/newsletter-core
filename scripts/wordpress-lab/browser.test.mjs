@@ -99,10 +99,11 @@ test("a browser can confirm once on the callback site and recover after cookie l
         if (path === "/api/auth/oauth/wordpress") {
           const attempt = await flow.begin();
           const state = new URL(attempt.url).searchParams.get("state");
-          return await send(new Response(null, {
-            status: 303,
-            headers: { Location: "https://provider.test/?state=" + state, "Set-Cookie": attempt.cookie, "Cache-Control": "no-store" },
-          }));
+          // A separate navigation lets Playwright intercept the simulated provider.
+          return html(
+            '<a href="https://provider.test/?state=' + state + '">Connect</a>',
+            { "Set-Cookie": attempt.cookie },
+          );
         }
         if (origin + path === redirectUri) {
           try {
@@ -231,16 +232,19 @@ test("a browser can confirm once on the callback site and recover after cookie l
     await page.setViewportSize({ width: 360, height: 740 });
     await page.goto(origin + "/signup");
     await click("Continue with WordPress.com");
+    await click("Connect");
     await click("Cancel");
     await click("Restart");
     expect(exchanges).toBe(0);
     expect(await member()).toHaveLength(0);
     await click("Continue with WordPress.com");
+    await click("Connect");
     await context.clearCookies();
     await click("Return");
     await click("Restart");
     expect(exchanges).toBe(0);
     await click("Continue with WordPress.com");
+    await click("Connect");
     await click("Return");
     const button = page.getByRole("button", { name: "Create workspace" });
     await button.waitFor();
@@ -336,6 +340,7 @@ test("a browser can confirm once on the callback site and recover after cookie l
     await page.evaluate(() => localStorage.clear());
     await page.goto(origin + "/login");
     await click("Continue with WordPress.com");
+    await click("Connect");
     const returning = watchDashboard();
     await click("Return");
     await page.locator("#dashboard-main").waitFor({ timeout: 12000 });
