@@ -18,17 +18,6 @@ import { GET as analytics } from "../../app/api/clients/[workspaceId]/analytics/
 import { GET as activity } from "../../app/api/clients/[workspaceId]/activity/route";
 import { verifyClientJWT } from "../../src/lib/jwt";
 
-vi.mock("../../src/lib/client-ip", () => ({ getClientIp: () => "192.0.2.1" }));
-vi.mock("../../src/lib/disposable-emails", () => ({
-  isDisposableEmail: () => false,
-}));
-vi.mock("../../src/lib/rate-limit", () => ({
-  rateLimit: async () => ({ allowed: true }),
-}));
-vi.mock("../../src/lib/turnstile", () => ({
-  verifyTurnstileToken: async (t) => t === "fixture",
-}));
-
 test("a browser can confirm once on the callback site and recover after cookie loss", async () => {
   const origin = "https://127.0.0.1:8443";
   const redirectUri = origin + "/api/auth/oauth/wordpress/callback";
@@ -176,9 +165,19 @@ test("a browser can confirm once on the callback site and recover after cookie l
     await new Promise((resolve, reject) =>
       server.once("error", reject).listen(8443, "127.0.0.1", resolve),
     );
+    vi.stubEnv("TURNSTILE_SECRET_KEY", "local-only");
+    const challenges = [];
     vi.stubGlobal("fetch", async (url, init) => {
       const target = url instanceof Request ? url.url : String(url);
       if (new URL(target).origin === base) return realFetch(url, init);
+      if (target === "https://challenges.cloudflare.com/turnstile/v0/siteverify") {
+        const params = new URLSearchParams(init?.body);
+        if (init?.method !== "POST" || params.get("secret") !== "local-only")
+          throw Error("Invalid local verification request");
+        const token = params.get("response");
+        challenges.push(token);
+        return Response.json({ success: token === "fixture" });
+      }
       if (target === "https://public-api.wordpress.com/oauth2/token") {
         exchanges++;
         return Response.json({
@@ -283,6 +282,25 @@ test("a browser can confirm once on the callback site and recover after cookie l
       expect.soft(error.message, "Cross-site probe must complete").toBe("");
     }
     expect((await member()).length).toBe(0);
+    // A rejected verification must leave this same signup available for retry.
+    const rejected = await page.evaluate(async ({ email, subject, ticket }) => {
+      const response = await fetch("/api/auth/oauth/wordpress/confirm", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          email, subject, ticket, name: "Pilot", confirmed: true,
+          turnstile_token: "expired",
+        }),
+      });
+      return [response.status, await response.json()];
+    }, proof);
+    expect(rejected).toEqual([400, { accepted: false }]);
+    expect(challenges).toEqual(["expired"]);
+    expect(await member()).toHaveLength(0);
+    expect(redemptions).toBe(0);
+    expect((await context.cookies(origin)).some(
+      (cookie) => cookie.name === "__Host-veloce-wp-exchange",
+    )).toBe(false);
     const watchDashboard = () => Promise.all(
       ["analytics", "activity"].map((name) =>
         page.waitForResponse(
@@ -319,7 +337,8 @@ test("a browser can confirm once on the callback site and recover after cookie l
     expect(activityResponse.status()).toBe(200);
     expect((await overview.json()).data.total_subscribers).toBe(0);
     expect(seenCookie).toBe(true);
-    expect(attempts).toBe(1);
+    expect(attempts).toBe(2);
+    expect(challenges).toEqual(["expired", "fixture"]);
     expect(JSON.parse(submitted)).toMatchObject({
       name: "Pilot",
       confirmed: true,
@@ -364,7 +383,8 @@ test("a browser can confirm once on the callback site and recover after cookie l
     expect((await exchangeSignup(lastExchange, origin, flow)).status).toBe(403);
     expect(await member()).toEqual([owner]);
     expect(exchanges).toBe(2);
-    expect(attempts).toBe(1);
+    expect(attempts).toBe(2);
+    expect(challenges).toEqual(["expired", "fixture"]);
     expect(redemptions).toBe(2);
     expect(
       (await context.cookies(origin)).filter((c) =>
