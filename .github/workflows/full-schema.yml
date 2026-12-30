@@ -138,7 +138,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: benrod3000/newsletter
-          ref: 3bafb5bdc8f7898b40565ca7082714b2264a755d
+          ref: 5c216c7c9dfa80436ed5e6b890a1501ffa681e8b
           path: wp-preview-frontend
           persist-credentials: false
       - name: Build the pinned Veloce frontend in preview mode
@@ -149,6 +149,12 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run build
+          if grep -RFq '/oauth/wordpress/continue' dist/assets --include='*.js'; then
+            echo 'Ordinary build exposed the WordPress preview route'
+            exit 1
+          fi
+          npm run build -- --mode wordpress-preview
+          grep -RFq '/oauth/wordpress/continue' dist/assets --include='*.js'
       - name: Test signup and dashboard over private HTTPS with disposable Supabase
         run: |
           export CHROME_BIN="$(command -v google-chrome)"
