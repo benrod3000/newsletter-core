@@ -1,6 +1,9 @@
 // Run with the isolated Vitest config in full-schema.yml.
 // Only the loopback server is reachable. External services are simulated.
 import { test, expect, vi } from "vitest";
+import { generateSync } from "otplib";
+import { generateTOTPSecret, verifyTOTP } from "../../src/lib/totp";
+import { POST as verifySecondFactor } from "../../app/api/auth/totp/verify/route";
 import { chromium } from "playwright";
 import { GET as start } from "../../app/api/auth/oauth/wordpress/route";
 import { GET as finish } from "../../app/api/auth/oauth/wordpress/callback/route";
@@ -117,6 +120,11 @@ test("a browser can confirm once on the callback site and recover after cookie l
           let body = "";
           for await (const chunk of req) body += chunk;
           const request = new Request(upstream, { method: "POST", headers, body });
+          if (path === "/api/auth/totp/verify") {
+            return await send(await verifySecondFactor(new NextRequest(url.href, {
+              method: "POST", headers, body,
+            })));
+          }
           if (path === "/api/auth/oauth/wordpress/confirm") {
             seenCookie = (headers.cookie || "").includes("__Host-veloce-wp=");
             if (seenCookie) {
@@ -392,6 +400,56 @@ test("a browser can confirm once on the callback site and recover after cookie l
         c.name.startsWith("__Host-veloce-wp"),
       ),
     ).toHaveLength(0);
+
+    // A fresh browser login must stop at the real authenticator form.
+    // The generated secret only belongs to the disposable database member.
+    const secret = generateTOTPSecret();
+    await db.from("workspace_users")
+      .update({ totp_enabled: true, totp_secret: secret })
+      .eq("id", owner.id).eq("workspace_id", owner.workspace_id).throwOnError();
+    await page.evaluate(() => localStorage.clear());
+    await page.goto(origin + "/login");
+    await click("Continue with WordPress.com");
+    await click("Connect");
+    await click("Return");
+    const codeInput = page.getByLabel("Authentication Code", { exact: true });
+    await codeInput.waitFor();
+    const signedIn = () => page.evaluate(() =>
+      Boolean(JSON.parse(localStorage.getItem("auth-storage") || "{}").state?.token),
+    );
+    expect(await signedIn()).toBe(false);
+    expect(await loginCount()).toBe(2);
+    expect((await exchange(lastExchange)).status).toBe(403);
+    const submitCode = async (value) => {
+      await codeInput.fill(value);
+      const response = page.waitForResponse(
+        (r) => new URL(r.url()).pathname === "/api/auth/totp/verify",
+      );
+      await click("Verify Code");
+      return await response;
+    };
+    const invalid = ["000000", "111111", "222222", "333333"].find(
+      (value) => !verifyTOTP(value, secret),
+    );
+    const denied = await submitCode(invalid);
+    expect(denied.status()).toBe(401);
+    expect(await denied.json()).not.toHaveProperty("token");
+    await page.getByText("Invalid code. Try again.", { exact: true }).waitFor();
+    expect(await signedIn()).toBe(false);
+    expect(await page.locator("#dashboard-main").count()).toBe(0);
+    const verified = watchDashboard();
+    expect((await submitCode(generateSync({ secret }))).status()).toBe(200);
+    await page.locator("#dashboard-main").waitFor({ timeout: 12000 });
+    for (const response of await verified) expect(response.status()).toBe(200);
+    const finalState = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("auth-storage")).state,
+    );
+    expect(verifyClientJWT(finalState.token)).toMatchObject({
+      userId: owner.id, workspaceId: owner.workspace_id, role: "owner", aud: "session",
+    });
+    expect(await member()).toEqual([owner]);
+    expect(redemptions).toBe(3);
+    expect(await loginCount()).toBe(2);
   } finally {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
@@ -399,4 +457,4 @@ test("a browser can confirm once on the callback site and recover after cookie l
     server.close();
     await browser.close();
   }
-}, 45000);
+}, 60000);
