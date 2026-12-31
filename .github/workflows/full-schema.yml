@@ -17,6 +17,24 @@ jobs:
         run: |
           if [ ! -f supabase/config.toml ]; then supabase init; fi
           supabase start
+      - name: Confirm signup functions were installed by migration replay
+        run: |
+          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          DO $
+          DECLARE fn regprocedure;
+          BEGIN
+            FOREACH fn IN ARRAY ARRAY[
+              'public.register_password_owner(text,text,text,text)'::regprocedure,
+              'public.wordpress_identity_action(text,jsonb)'::regprocedure
+            ] LOOP
+              IF NOT has_function_privilege('service_role',fn,'execute')
+                OR has_function_privilege('anon',fn,'execute')
+                OR has_function_privilege('authenticated',fn,'execute')
+              THEN RAISE EXCEPTION 'Unexpected signup privileges for %',fn;
+              END IF;
+            END LOOP;
+          END $;
+          SQL
       - name: Verify provider migration matches tested SQL
         run: cmp scripts/sql/atomic-provider-event.sql supabase/migrations/20261214191841_atomic_provider_suppression.sql
       - name: Audit local database security invariants
@@ -125,8 +143,6 @@ jobs:
       - name: Rehearse WordPress.com registration, returning login and MFA on local Supabase
         timeout-minutes: 3
         run: |
-          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < scripts/sql/20261231_atomic_password_signup.sql
-          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < scripts/sql/20261231_wordpress_identity.sql
           python3 - <<'PY'
           import json, os, secrets, subprocess
           config = json.loads(subprocess.check_output(['supabase','status','-o','json']))
