@@ -139,7 +139,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: benrod3000/newsletter
-          ref: cc5692e2644df62c85c4836e32b82f94de651f46
+          ref: cea36540a2fe75ef4e0d9d1c5ef605d8e1b58366
           path: wp-preview-frontend
           persist-credentials: false
       - name: Build the pinned Veloce frontend in preview mode
