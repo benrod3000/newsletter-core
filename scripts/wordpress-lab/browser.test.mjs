@@ -1,14 +1,11 @@
-import { wordpressConfirmation } from "./confirmation";
 // Run with the isolated Vitest config in full-schema.yml.
 // Only the loopback server is reachable. External services are simulated.
 import { test, expect, vi } from "vitest";
 import { chromium } from "playwright";
-import { wordpressFlow } from "../../src/lib/wordpress-flow";
-import {
-  confirmAndContinue,
-  finishWordPressPreview,
-  exchangeSignup,
-} from "../../src/lib/wordpress-registration";
+import { GET as start } from "../../app/api/auth/oauth/wordpress/route";
+import { GET as finish } from "../../app/api/auth/oauth/wordpress/callback/route";
+import { POST as confirm } from "../../app/api/auth/oauth/wordpress/confirm/route";
+import { POST as exchange } from "../../app/api/auth/oauth/wordpress/exchange/route";
 
 import { createServer } from "node:https";
 import { readFile } from "node:fs/promises";
@@ -25,15 +22,11 @@ test("a browser can confirm once on the callback site and recover after cookie l
   const base = process.env.SUPABASE_URL;
   expect(base).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
   const db = getSupabaseClient();
-  const flow = wordpressFlow(
-    async (op, payload) =>
-      (
-        await db
-          .rpc("wordpress_identity_action", { op, payload })
-          .throwOnError()
-      ).data,
-    { clientId: "123", secret: "fixture", redirectUri },
-  );
+  vi.stubEnv("WORDPRESS_LOGIN_ENABLED", "true");
+  vi.stubEnv("WORDPRESS_ORIGIN", origin);
+  vi.stubEnv("WORDPRESS_CLIENT_ID", "123");
+  vi.stubEnv("WORDPRESS_CLIENT_SECRET", "fixture");
+  vi.stubEnv("TURNSTILE_SITE_KEY", "test-key");
   const member = async () =>
     (
       await db
@@ -84,29 +77,24 @@ test("a browser can confirm once on the callback site and recover after cookie l
               ...extra,
             })
             .end(body);
-        const headers = req.headers;
+        const headers = { ...req.headers, "x-vercel-forwarded-for": "192.0.2.31" };
         if (path === "/api/auth/oauth/wordpress") {
-          const attempt = await flow.begin();
-          const state = new URL(attempt.url).searchParams.get("state");
+          const attempt = await start(new Request(url, { headers }));
+          const state = new URL(attempt.headers.get("location")).searchParams.get("state");
           // A separate navigation lets Playwright intercept the simulated provider.
           return html(
             '<a href="https://provider.test/?state=' + state + '">Connect</a>',
-            { "Set-Cookie": attempt.cookie },
+            { "Set-Cookie": attempt.headers.get("set-cookie") },
           );
         }
         if (origin + path === redirectUri) {
-          try {
-            proof = await finishWordPressPreview(
-              new Request(url, { headers }),
-              origin,
-              flow,
-            );
-          } catch {
+          const result = await finish(new Request(url, { headers }));
+          if (result.headers.get("location") === "/login?oauth_error=wordpress")
             return html('<a href="/signup">Restart</a>');
-          }
-          if (proof instanceof Response) return await send(proof);
+          if (result.status === 303) return await send(result);
           callback = url.href;
-          return await send(wordpressConfirmation(proof, "test-key"));
+          proof = JSON.parse((await result.clone().text()).match(/const proof = (.*);/)[1]);
+          return await send(result);
         }
         if (["/signup", "/login", "/oauth/wordpress/continue", "/dashboard"].includes(path))
           return html(await readFile("wp-preview-frontend/dist/index.html"));
@@ -129,10 +117,10 @@ test("a browser can confirm once on the callback site and recover after cookie l
               submitted = body;
               attempts++;
             }
-            return await send(await confirmAndContinue(request, origin, flow));
+            return await send(await confirm(request));
           }
           if (path === "/api/auth/oauth/wordpress/exchange") {
-            const result = await exchangeSignup(request, origin, flow);
+            const result = await exchange(request);
             if (result.ok) {
               redemptions++;
               lastExchange = request;
@@ -261,7 +249,7 @@ test("a browser can confirm once on the callback site and recover after cookie l
     await page.evaluate(() => window.expired());
     expect(await button.isDisabled()).toBe(true);
     await page.evaluate(() => window.verified("fixture"));
-    expect(proof.step).toBe("confirm-signup");
+    expect(proof.ticket).toMatch(/^[a-f0-9]{64}$/);
     expect(exchanges).toBe(1);
     expect((await member()).length).toBe(0);
     expect(await page.evaluate(() => document.cookie)).toBe("");
@@ -326,6 +314,12 @@ test("a browser can confirm once on the callback site and recover after cookie l
       aud: "session",
     });
     expect(state.workspaceId).toBe(owner.workspace_id);
+    const loginCount = async () => (await db.from("audit_logs")
+      .select("user_id", { count: "exact", head: true })
+      .eq("workspace_id", owner.workspace_id).eq("user_id", owner.id)
+      .eq("action", "login").contains("details", { provider: "wordpress.com" })
+      .throwOnError()).count;
+    expect(await loginCount()).toBe(1);
     expect(redemptions).toBe(1);
     expect(
       (await context.cookies(origin)).filter((c) =>
@@ -380,11 +374,12 @@ test("a browser can confirm once on the callback site and recover after cookie l
       expect(new URL(response.url()).pathname).toContain("/" + owner.workspace_id + "/");
     }
     // Reuse the exact original cookies, even though Chromium cleared them.
-    expect((await exchangeSignup(lastExchange, origin, flow)).status).toBe(403);
+    expect((await exchange(lastExchange)).status).toBe(403);
     expect(await member()).toEqual([owner]);
     expect(exchanges).toBe(2);
     expect(attempts).toBe(2);
     expect(challenges).toEqual(["expired", "fixture"]);
+    expect(await loginCount()).toBe(2);
     expect(redemptions).toBe(2);
     expect(
       (await context.cookies(origin)).filter((c) =>

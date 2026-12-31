@@ -1,3 +1,4 @@
+import { verifyClientJWT } from "./jwt";
 import { createHash, randomBytes } from "node:crypto";
 import { getClientIp } from "./client-ip";
 import { rateLimit } from "./rate-limit";
@@ -84,7 +85,7 @@ function handoffDigest(origin: string, browser: string, key: string) {
     .digest("hex");
 }
 
-// Preview-only same-origin endpoints. Never accept a redirect target from the request.
+// Same-origin endpoints. Never accept a redirect target from the request.
 export async function confirmAndContinue(
   req: Request,
   origin: string,
@@ -109,7 +110,7 @@ export async function confirmAndContinue(
   return response;
 }
 
-// Private preview only. A returning callback sets a one-use cookie and
+// A returning callback sets a one-use cookie and
 // redirects to a fixed local path. Credentials are issued only on redemption.
 export async function finishWordPressPreview(
   req: Request,
@@ -139,6 +140,7 @@ export async function exchangeSignup(
   req: Request,
   origin: string,
   flow: Pick<ReturnType<typeof wordpressFlow>, "redeemSignup" | "clearCookie">,
+  onLogin?: (session: { userId: string; workspaceId: string }) => Promise<void>,
 ) {
   const denied = () =>
     Response.json(
@@ -169,6 +171,11 @@ export async function exchangeSignup(
   try {
     const result = await flow.redeemSignup(handoffDigest(origin, browser, key));
     if (result.step === "unavailable") return denied();
+    if (result.step === "signed-in" && onLogin) {
+      const session = verifyClientJWT(result.token);
+      if (!session || session.workspaceId !== result.workspaceId) return denied();
+      await onLogin({ userId: session.userId, workspaceId: session.workspaceId });
+    }
     const response = Response.json(result, {
       headers: { "Cache-Control": "private, no-store" },
     });

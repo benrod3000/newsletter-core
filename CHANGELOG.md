@@ -2,6 +2,10 @@
 
 The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
 
+## December 31, 2026
+
+- Stage WordPress.com sign-in behind a switch that defaults to off. The database script requires a separate rollout. Completed sessions use the existing login history.
+
 ## December 29, 2026
 
 - Add an isolated WordPress.com signup and returning login rehearsal. CI supplies the identity store on disposable Supabase and simulates the provider. No production migration, public login route or change to existing providers.
