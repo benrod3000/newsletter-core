@@ -21,12 +21,15 @@ export function wordpressHandler(stage: Stage) {
   return async function handle(req: Request): Promise<Response> {
     const env = process.env;
     const origin = env.WORDPRESS_ORIGIN;
+    const transport = env.WORDPRESS_API_ORIGIN || origin;
+    const incoming = new URL(req.url);
     const clientId = env.WORDPRESS_CLIENT_ID;
     const secret = env.WORDPRESS_CLIENT_SECRET;
     const siteKey = env.TURNSTILE_SITE_KEY;
     if (
       env.WORDPRESS_LOGIN_ENABLED !== "true" || env.ATOMIC_PASSWORD_SIGNUP !== "true" ||
-      !origin?.startsWith("https://") || new URL(req.url).origin !== origin ||
+      !origin?.startsWith("https://") || !transport?.startsWith("https://") ||
+      incoming.origin !== transport ||
       !clientId || !/^\d+$/.test(clientId) || !secret?.trim() ||
       !siteKey || !/^[a-zA-Z0-9_-]{1,128}$/.test(siteKey) ||
       !env.TURNSTILE_SECRET_KEY?.trim() || !env.JWT_SECRET?.trim() ||
@@ -34,6 +37,17 @@ export function wordpressHandler(stage: Stage) {
     ) return new Response(null, { status: 404, headers });
 
     try {
+      // The external rewrite may change the request URL to the API host.
+      // Bind OAuth and cookies to the configured public origin only. Never
+      // derive it from Host or forwarded headers. Preserve the browser Origin.
+      if (new URL(origin).origin !== origin)
+        return new Response(null, { status: 404, headers });
+      if (transport !== origin) {
+        const path = "/api/auth/oauth/wordpress" + (stage === "start" ? "" : "/" + stage);
+        if (incoming.pathname !== path)
+          return new Response(null, { status: 404, headers });
+        req = new Request(origin + path + incoming.search, req);
+      }
       const flow = wordpressFlow(
         async (op, payload) => {
           const result = await getSupabaseClient()

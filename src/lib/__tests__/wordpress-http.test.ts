@@ -33,6 +33,18 @@ test("all WordPress endpoints stay dark unless explicitly configured on the righ
   vi.stubEnv("WORDPRESS_ORIGIN", "https://other.invalid");
   await closed();
   vi.stubEnv("WORDPRESS_ORIGIN", origin);
+  vi.stubEnv("WORDPRESS_API_ORIGIN", "https://api.example.invalid");
+  await closed();
+  const exchange = wordpressHandler("exchange");
+  const url = "https://api.example.invalid/api/auth/oauth/wordpress/exchange";
+  const req = (source: string) => new Request(url, {
+    method: "POST",
+    headers: { origin: source, "content-type": "application/json", "x-forwarded-host": "example.invalid" },
+    body: "{}",
+  });
+  expect((await exchange(req("https://other.invalid"))).status).toBe(403);
+  expect((await exchange(new Request(url + "/extra"))).status).toBe(404);
+  vi.stubEnv("WORDPRESS_API_ORIGIN", "");
   vi.stubEnv("TURNSTILE_SECRET_KEY", "");
   await closed();
 });

@@ -24,6 +24,8 @@ test("a browser can confirm once on the callback site and recover after cookie l
   const db = getSupabaseClient();
   vi.stubEnv("WORDPRESS_LOGIN_ENABLED", "true");
   vi.stubEnv("ATOMIC_PASSWORD_SIGNUP", "true");
+  const apiOrigin = "https://api.example.invalid";
+  vi.stubEnv("WORDPRESS_API_ORIGIN", apiOrigin);
   vi.stubEnv("WORDPRESS_ORIGIN", origin);
   vi.stubEnv("WORDPRESS_CLIENT_ID", "123");
   vi.stubEnv("WORDPRESS_CLIENT_SECRET", "fixture");
@@ -79,8 +81,11 @@ test("a browser can confirm once on the callback site and recover after cookie l
             })
             .end(body);
         const headers = { ...req.headers, "x-vercel-forwarded-for": "192.0.2.31" };
+        // Model the frontend external rewrite. No network call to the API hostname.
+        const upstream = apiOrigin + path + url.search;
         if (path === "/api/auth/oauth/wordpress") {
-          const attempt = await start(new Request(url, { headers }));
+          const attempt = await start(new Request(upstream, { headers }));
+          expect(new URL(attempt.headers.get("location")).searchParams.get("redirect_uri")).toBe(redirectUri);
           const state = new URL(attempt.headers.get("location")).searchParams.get("state");
           // A separate navigation lets Playwright intercept the simulated provider.
           return html(
@@ -89,7 +94,7 @@ test("a browser can confirm once on the callback site and recover after cookie l
           );
         }
         if (origin + path === redirectUri) {
-          const result = await finish(new Request(url, { headers }));
+          const result = await finish(new Request(upstream, { headers }));
           if (result.headers.get("location") === "/login?oauth_error=wordpress")
             return html('<a href="/signup">Restart</a>');
           if (result.status === 303) return await send(result);
@@ -111,7 +116,7 @@ test("a browser can confirm once on the callback site and recover after cookie l
         if (req.method === "POST") {
           let body = "";
           for await (const chunk of req) body += chunk;
-          const request = new Request(url, { method: "POST", headers, body });
+          const request = new Request(upstream, { method: "POST", headers, body });
           if (path === "/api/auth/oauth/wordpress/confirm") {
             seenCookie = (headers.cookie || "").includes("__Host-veloce-wp=");
             if (seenCookie) {
