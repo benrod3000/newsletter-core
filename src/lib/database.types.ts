@@ -1540,6 +1540,14 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
+      register_password_owner: {
+        Args: { p_email: string; p_name: string; p_password_hash: string; p_slug: string }
+        Returns: Json
+      }
+      wordpress_identity_action: {
+        Args: { op: string; payload: Json }
+        Returns: Json
+      }
       save_click_list: {
         Args: { p_actor: string; p_campaign: string; p_list: string; p_members: Json; p_name: string; p_workspace: string }
         Returns: number

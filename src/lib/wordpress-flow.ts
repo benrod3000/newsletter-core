@@ -9,8 +9,7 @@ type LoginMode = "decision" | "login" | ((browser: string) => string);
 type Action = "begin" | "consume" | "lookup" | "signup" | "prepare_login" | "redeem_signup";
 type Store = (op: Action, payload: Record<string, string>) => Promise<Json>;
 
-// Internal only. The store is supplied by the disposable database test.
-// No public callback, production database binding or account-linking operation.
+// Both the HTTP adapter and isolated tests supply a server-only identity store.
 export function wordpressFlow(run: Store, client: Client) {
   const provider = wordpressIdentity(client);
   function digest(state: string, browser: string) {
@@ -197,7 +196,7 @@ export function wordpressFlow(run: Store, client: Client) {
       return finish(url.searchParams, browser, mode);
     },
 
-    // Internal only. A future HTTP handler must require same-origin POST,
+    // The HTTP adapter must require same-origin POST,
     // Turnstile and signup rate limits. Never put the ticket in a URL.
     async confirmSignup(
       browser: string,

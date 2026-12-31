@@ -5,7 +5,6 @@ import { randomBytes } from "node:crypto";
 type Client = { clientId: string; secret: string; redirectUri: string };
 type Identity = { provider: "wordpress.com"; subject: string; email: string };
 
-// No HTTP entry point until real profile fields and state storage are verified.
 export function wordpressIdentity(client: Client) {
   const { clientId, secret, redirectUri } = client;
   const callback = new URL(redirectUri);

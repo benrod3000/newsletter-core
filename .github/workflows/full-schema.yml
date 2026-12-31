@@ -125,7 +125,8 @@ jobs:
       - name: Rehearse WordPress.com registration, returning login and MFA on local Supabase
         timeout-minutes: 3
         run: |
-          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < scripts/sql/test-wordpress-registration.sql
+          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < scripts/sql/20261231_atomic_password_signup.sql
+          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < scripts/sql/20261231_wordpress_identity.sql
           python3 - <<'PY'
           import json, os, secrets, subprocess
           config = json.loads(subprocess.check_output(['supabase','status','-o','json']))
@@ -138,7 +139,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: benrod3000/newsletter
-          ref: 5c216c7c9dfa80436ed5e6b890a1501ffa681e8b
+          ref: cea36540a2fe75ef4e0d9d1c5ef605d8e1b58366
           path: wp-preview-frontend
           persist-credentials: false
       - name: Build the pinned Veloce frontend in preview mode
@@ -153,6 +154,12 @@ jobs:
             echo 'Ordinary build exposed the WordPress preview route'
             exit 1
           fi
+          if compgen -G 'dist/assets/WordPressContinue-*.js' > /dev/null; then
+            echo 'Disabled build retained the WordPress continuation bundle'
+            exit 1
+          fi
+          VITE_WORDPRESS_LOGIN_ENABLED=true VITE_API_URL=https://newsletter-core.vercel.app npm run build
+          grep -RFq '/oauth/wordpress/continue' dist/assets --include='*.js'
           npm run build -- --mode wordpress-preview
           grep -RFq '/oauth/wordpress/continue' dist/assets --include='*.js'
       - name: Test signup and dashboard over private HTTPS with disposable Supabase

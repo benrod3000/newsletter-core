@@ -1,14 +1,14 @@
-import { wordpressConfirmation } from "./confirmation";
 // Run with the isolated Vitest config in full-schema.yml.
 // Only the loopback server is reachable. External services are simulated.
 import { test, expect, vi } from "vitest";
+import { generateSync } from "otplib";
+import { generateTOTPSecret, verifyTOTP } from "../../src/lib/totp";
+import { POST as verifySecondFactor } from "../../app/api/auth/totp/verify/route";
 import { chromium } from "playwright";
-import { wordpressFlow } from "../../src/lib/wordpress-flow";
-import {
-  confirmAndContinue,
-  finishWordPressPreview,
-  exchangeSignup,
-} from "../../src/lib/wordpress-registration";
+import { GET as start } from "../../app/api/auth/oauth/wordpress/route";
+import { GET as finish } from "../../app/api/auth/oauth/wordpress/callback/route";
+import { POST as confirm } from "../../app/api/auth/oauth/wordpress/confirm/route";
+import { POST as exchange } from "../../app/api/auth/oauth/wordpress/exchange/route";
 
 import { createServer } from "node:https";
 import { readFile } from "node:fs/promises";
@@ -25,15 +25,14 @@ test("a browser can confirm once on the callback site and recover after cookie l
   const base = process.env.SUPABASE_URL;
   expect(base).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
   const db = getSupabaseClient();
-  const flow = wordpressFlow(
-    async (op, payload) =>
-      (
-        await db
-          .rpc("wordpress_identity_action", { op, payload })
-          .throwOnError()
-      ).data,
-    { clientId: "123", secret: "fixture", redirectUri },
-  );
+  vi.stubEnv("WORDPRESS_LOGIN_ENABLED", "true");
+  vi.stubEnv("ATOMIC_PASSWORD_SIGNUP", "true");
+  const apiOrigin = "https://api.example.invalid";
+  vi.stubEnv("WORDPRESS_API_ORIGIN", apiOrigin);
+  vi.stubEnv("WORDPRESS_ORIGIN", origin);
+  vi.stubEnv("WORDPRESS_CLIENT_ID", "123");
+  vi.stubEnv("WORDPRESS_CLIENT_SECRET", "fixture");
+  vi.stubEnv("TURNSTILE_SITE_KEY", "test-key");
   const member = async () =>
     (
       await db
@@ -84,29 +83,27 @@ test("a browser can confirm once on the callback site and recover after cookie l
               ...extra,
             })
             .end(body);
-        const headers = req.headers;
+        const headers = { ...req.headers, "x-vercel-forwarded-for": "192.0.2.31" };
+        // Model the frontend external rewrite. No network call to the API hostname.
+        const upstream = apiOrigin + path + url.search;
         if (path === "/api/auth/oauth/wordpress") {
-          const attempt = await flow.begin();
-          const state = new URL(attempt.url).searchParams.get("state");
+          const attempt = await start(new Request(upstream, { headers }));
+          expect(new URL(attempt.headers.get("location")).searchParams.get("redirect_uri")).toBe(redirectUri);
+          const state = new URL(attempt.headers.get("location")).searchParams.get("state");
           // A separate navigation lets Playwright intercept the simulated provider.
           return html(
             '<a href="https://provider.test/?state=' + state + '">Connect</a>',
-            { "Set-Cookie": attempt.cookie },
+            { "Set-Cookie": attempt.headers.get("set-cookie") },
           );
         }
         if (origin + path === redirectUri) {
-          try {
-            proof = await finishWordPressPreview(
-              new Request(url, { headers }),
-              origin,
-              flow,
-            );
-          } catch {
+          const result = await finish(new Request(upstream, { headers }));
+          if (result.headers.get("location") === "/login?oauth_error=wordpress")
             return html('<a href="/signup">Restart</a>');
-          }
-          if (proof instanceof Response) return await send(proof);
+          if (result.status === 303) return await send(result);
           callback = url.href;
-          return await send(wordpressConfirmation(proof, "test-key"));
+          proof = JSON.parse((await result.clone().text()).match(/const proof = (.*);/)[1]);
+          return await send(result);
         }
         if (["/signup", "/login", "/oauth/wordpress/continue", "/dashboard"].includes(path))
           return html(await readFile("wp-preview-frontend/dist/index.html"));
@@ -122,17 +119,22 @@ test("a browser can confirm once on the callback site and recover after cookie l
         if (req.method === "POST") {
           let body = "";
           for await (const chunk of req) body += chunk;
-          const request = new Request(url, { method: "POST", headers, body });
+          const request = new Request(upstream, { method: "POST", headers, body });
+          if (path === "/api/auth/totp/verify") {
+            return await send(await verifySecondFactor(new NextRequest(url.href, {
+              method: "POST", headers, body,
+            })));
+          }
           if (path === "/api/auth/oauth/wordpress/confirm") {
             seenCookie = (headers.cookie || "").includes("__Host-veloce-wp=");
             if (seenCookie) {
               submitted = body;
               attempts++;
             }
-            return await send(await confirmAndContinue(request, origin, flow));
+            return await send(await confirm(request));
           }
           if (path === "/api/auth/oauth/wordpress/exchange") {
-            const result = await exchangeSignup(request, origin, flow);
+            const result = await exchange(request);
             if (result.ok) {
               redemptions++;
               lastExchange = request;
@@ -261,7 +263,7 @@ test("a browser can confirm once on the callback site and recover after cookie l
     await page.evaluate(() => window.expired());
     expect(await button.isDisabled()).toBe(true);
     await page.evaluate(() => window.verified("fixture"));
-    expect(proof.step).toBe("confirm-signup");
+    expect(proof.ticket).toMatch(/^[a-f0-9]{64}$/);
     expect(exchanges).toBe(1);
     expect((await member()).length).toBe(0);
     expect(await page.evaluate(() => document.cookie)).toBe("");
@@ -326,6 +328,12 @@ test("a browser can confirm once on the callback site and recover after cookie l
       aud: "session",
     });
     expect(state.workspaceId).toBe(owner.workspace_id);
+    const loginCount = async () => (await db.from("audit_logs")
+      .select("user_id", { count: "exact", head: true })
+      .eq("workspace_id", owner.workspace_id).eq("user_id", owner.id)
+      .eq("action", "login").contains("details", { provider: "wordpress.com" })
+      .throwOnError()).count;
+    expect(await loginCount()).toBe(1);
     expect(redemptions).toBe(1);
     expect(
       (await context.cookies(origin)).filter((c) =>
@@ -380,17 +388,68 @@ test("a browser can confirm once on the callback site and recover after cookie l
       expect(new URL(response.url()).pathname).toContain("/" + owner.workspace_id + "/");
     }
     // Reuse the exact original cookies, even though Chromium cleared them.
-    expect((await exchangeSignup(lastExchange, origin, flow)).status).toBe(403);
+    expect((await exchange(lastExchange)).status).toBe(403);
     expect(await member()).toEqual([owner]);
     expect(exchanges).toBe(2);
     expect(attempts).toBe(2);
     expect(challenges).toEqual(["expired", "fixture"]);
+    expect(await loginCount()).toBe(2);
     expect(redemptions).toBe(2);
     expect(
       (await context.cookies(origin)).filter((c) =>
         c.name.startsWith("__Host-veloce-wp"),
       ),
     ).toHaveLength(0);
+
+    // A fresh browser login must stop at the real authenticator form.
+    // The generated secret only belongs to the disposable database member.
+    const secret = generateTOTPSecret();
+    await db.from("workspace_users")
+      .update({ totp_enabled: true, totp_secret: secret })
+      .eq("id", owner.id).eq("workspace_id", owner.workspace_id).throwOnError();
+    await page.evaluate(() => localStorage.clear());
+    await page.goto(origin + "/login");
+    await click("Continue with WordPress.com");
+    await click("Connect");
+    await click("Return");
+    const codeInput = page.getByLabel("Authentication Code", { exact: true });
+    await codeInput.waitFor();
+    const signedIn = () => page.evaluate(() =>
+      Boolean(JSON.parse(localStorage.getItem("auth-storage") || "{}").state?.token),
+    );
+    expect(await signedIn()).toBe(false);
+    expect(await loginCount()).toBe(2);
+    expect((await exchange(lastExchange)).status).toBe(403);
+    const submitCode = async (value) => {
+      await codeInput.fill(value);
+      const response = page.waitForResponse(
+        (r) => new URL(r.url()).pathname === "/api/auth/totp/verify",
+      );
+      await click("Verify Code");
+      return await response;
+    };
+    const invalid = ["000000", "111111", "222222", "333333"].find(
+      (value) => !verifyTOTP(value, secret),
+    );
+    const denied = await submitCode(invalid);
+    expect(denied.status()).toBe(401);
+    expect(await denied.json()).not.toHaveProperty("token");
+    await page.getByText("Invalid code. Try again.", { exact: true }).waitFor();
+    expect(await signedIn()).toBe(false);
+    expect(await page.locator("#dashboard-main").count()).toBe(0);
+    const verified = watchDashboard();
+    expect((await submitCode(generateSync({ secret }))).status()).toBe(200);
+    await page.locator("#dashboard-main").waitFor({ timeout: 12000 });
+    for (const response of await verified) expect(response.status()).toBe(200);
+    const finalState = await page.evaluate(() =>
+      JSON.parse(localStorage.getItem("auth-storage")).state,
+    );
+    expect(verifyClientJWT(finalState.token)).toMatchObject({
+      userId: owner.id, workspaceId: owner.workspace_id, role: "owner", aud: "session",
+    });
+    expect(await member()).toEqual([owner]);
+    expect(redemptions).toBe(3);
+    expect(await loginCount()).toBe(2);
   } finally {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
@@ -398,4 +457,4 @@ test("a browser can confirm once on the callback site and recover after cookie l
     server.close();
     await browser.close();
   }
-}, 45000);
+}, 60000);
