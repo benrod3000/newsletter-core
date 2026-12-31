@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## December 31, 2026
 
+- Stage a single database transaction for password signup. WordPress login stays disabled until both signup paths coordinate on the same email address.
+
 - Stage WordPress.com sign-in behind a switch that defaults to off. The database script requires a separate rollout. Completed sessions use the existing login history.
 
 ## December 29, 2026

@@ -1,3 +1,4 @@
+import { getSupabaseClient } from "@/lib/supabase";
 import { NextRequest, NextResponse } from "next/server";
 import { createClientJWT, hashPassword } from "@/lib/jwt";
 import { rateLimit } from "@/lib/rate-limit";
@@ -72,7 +73,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Disposable email addresses are not allowed. Please use a permanent email." }, { status: 400, headers: CORS_HEADERS });
     }
 
-    const workspaceName = (workspace_name || "My Workspace").trim();
+    const workspaceName = (workspace_name || "My Workspace").trim() || "My Workspace";
     const passwordHash = await hashPassword(password);
     const baseSlug = userEmail.split("@")[0]
       .replace(/[^a-z0-9-]+/g, "-")
@@ -80,87 +81,109 @@ export async function POST(req: NextRequest) {
       .replace(/^-|-$/g, "");
     const slug = `${baseSlug}-${crypto.randomUUID().split("-")[0]}`;
 
-    // Check if email already exists
-    const checkRes = await supabaseFetch(
-      `/workspace_users?select=id&email=eq.${encodeURIComponent(userEmail)}&limit=1`,
-      { headers: { "Prefer": "count=exact" } }
-    );
-    const existing = await checkRes.json();
-    if (existing && existing.length > 0) {
-      return NextResponse.json({ error: "An account with this email already exists." }, { status: 409, headers: CORS_HEADERS });
-    }
+    let user: { id: string; workspace_id: string; email: string };
+    if (process.env.ATOMIC_PASSWORD_SIGNUP === "true") {
+      // Never retry a failed or ambiguous transaction through the legacy path.
+      const { data, error } = await getSupabaseClient().rpc("register_password_owner", {
+        p_email: userEmail,
+        p_name: workspaceName,
+        p_slug: slug,
+        p_password_hash: passwordHash,
+      });
+      if (!error && data === false) {
+        return NextResponse.json({ error: "An account with this email already exists." }, { status: 409, headers: CORS_HEADERS });
+      }
+      if (error || !data || typeof data !== "object" || Array.isArray(data) ||
+          typeof data.id !== "string" || !data.id ||
+          typeof data.workspace_id !== "string" || !data.workspace_id ||
+          data.email !== userEmail) {
+        return NextResponse.json({ error: "Unable to create workspace. Please try again." }, { status: 503, headers: CORS_HEADERS });
+      }
+      user = { id: data.id, workspace_id: data.workspace_id, email: userEmail };
+    } else {
+      // Temporary compatibility path until the database migration is installed.
+      // Check if email already exists
+      const checkRes = await supabaseFetch(
+        `/workspace_users?select=id&email=eq.${encodeURIComponent(userEmail)}&limit=1`,
+        { headers: { "Prefer": "count=exact" } }
+      );
+      const existing = await checkRes.json();
+      if (existing && existing.length > 0) {
+        return NextResponse.json({ error: "An account with this email already exists." }, { status: 409, headers: CORS_HEADERS });
+      }
 
-    // Self-serve signup creates Organization + Workspace + Membership. The org is
-    // invisible in the UI today, but it is the billing, SSO and data-residency
-    // boundary (ARCHITECTURE.md section 2), and clients.org_id is NOT NULL as of
-    // migration 047 - so the workspace insert below cannot succeed without it.
-    let orgId: string | null = null;
+      // Self-serve signup creates Organization + Workspace + Membership. The org is
+      // invisible in the UI today, but it is the billing, SSO and data-residency
+      // boundary (ARCHITECTURE.md section 2), and clients.org_id is NOT NULL as of
+      // migration 047 - so the workspace insert below cannot succeed without it.
+      let orgId: string | null = null;
 
-    try {
-      const orgRes = await supabaseFetch("/organizations", {
+      try {
+        const orgRes = await supabaseFetch("/organizations", {
+          method: "POST",
+          body: JSON.stringify({ name: workspaceName }),
+          headers: { "Prefer": "return=representation" },
+        });
+        const orgData = await orgRes.json();
+        orgId = orgData?.[0]?.id || null;
+      } catch (err) {
+        console.error("Organization creation failed:", err);
+      }
+
+      if (!orgId) {
+        return NextResponse.json(
+          { error: "Unable to create workspace. Please try again." },
+          { status: 500, headers: CORS_HEADERS }
+        );
+      }
+
+      // Create workspace via REST API (slug includes a random suffix, so collisions are near-impossible)
+      let workspaceId: string | null = null;
+
+      try {
+        const wsRes = await supabaseFetch("/clients", {
+          method: "POST",
+          body: JSON.stringify({ name: workspaceName, slug, org_id: orgId }),
+          headers: { "Prefer": "return=representation" },
+        });
+        const wsData = await wsRes.json();
+        workspaceId = wsData?.[0]?.id || null;
+      } catch (err) {
+        console.error("Workspace creation failed:", err);
+      }
+
+      // If Supabase returned no data despite a 2xx response, fail safely
+      if (!workspaceId) {
+        // Drop the organization we just created rather than leaving one behind for
+        // every failed signup attempt. Nothing references it yet, so this is safe.
+        await supabaseFetch(`/organizations?id=eq.${orgId}`, { method: "DELETE" })
+          .catch(err => console.error("Orphan organization cleanup failed:", err));
+
+        console.error("Workspace creation returned no ID");
+        return NextResponse.json(
+          { error: "Unable to set up workspace. Please try again." },
+          { status: 500, headers: CORS_HEADERS }
+        );
+      }
+
+      // Create user
+      const userRes = await supabaseFetch("/workspace_users", {
         method: "POST",
-        body: JSON.stringify({ name: workspaceName }),
+        body: JSON.stringify({
+          workspace_id: workspaceId,
+          email: userEmail,
+          password_hash: passwordHash,
+          role: "owner",
+          is_active: true,
+        }),
         headers: { "Prefer": "return=representation" },
       });
-      const orgData = await orgRes.json();
-      orgId = orgData?.[0]?.id || null;
-    } catch (err) {
-      console.error("Organization creation failed:", err);
-    }
+      const userData = await userRes.json();
+      user = userData?.[0];
 
-    if (!orgId) {
-      return NextResponse.json(
-        { error: "Unable to create workspace. Please try again." },
-        { status: 500, headers: CORS_HEADERS }
-      );
-    }
-
-    // Create workspace via REST API (slug includes a random suffix, so collisions are near-impossible)
-    let workspaceId: string | null = null;
-
-    try {
-      const wsRes = await supabaseFetch("/clients", {
-        method: "POST",
-        body: JSON.stringify({ name: workspaceName, slug, org_id: orgId }),
-        headers: { "Prefer": "return=representation" },
-      });
-      const wsData = await wsRes.json();
-      workspaceId = wsData?.[0]?.id || null;
-    } catch (err) {
-      console.error("Workspace creation failed:", err);
-    }
-
-    // If Supabase returned no data despite a 2xx response, fail safely
-    if (!workspaceId) {
-      // Drop the organization we just created rather than leaving one behind for
-      // every failed signup attempt. Nothing references it yet, so this is safe.
-      await supabaseFetch(`/organizations?id=eq.${orgId}`, { method: "DELETE" })
-        .catch(err => console.error("Orphan organization cleanup failed:", err));
-
-      console.error("Workspace creation returned no ID");
-      return NextResponse.json(
-        { error: "Unable to set up workspace. Please try again." },
-        { status: 500, headers: CORS_HEADERS }
-      );
-    }
-
-    // Create user
-    const userRes = await supabaseFetch("/workspace_users", {
-      method: "POST",
-      body: JSON.stringify({
-        workspace_id: workspaceId,
-        email: userEmail,
-        password_hash: passwordHash,
-        role: "owner",
-        is_active: true,
-      }),
-      headers: { "Prefer": "return=representation" },
-    });
-    const userData = await userRes.json();
-    const user = userData?.[0];
-
-    if (!user) {
-      return NextResponse.json({ error: "Failed to create user" }, { status: 500, headers: CORS_HEADERS });
+      if (!user) {
+        return NextResponse.json({ error: "Failed to create user" }, { status: 500, headers: CORS_HEADERS });
+      }
     }
 
     const expiresIn = 86400 * 30;

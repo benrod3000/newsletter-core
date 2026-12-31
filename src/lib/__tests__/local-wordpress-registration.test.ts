@@ -1,3 +1,5 @@
+import { POST as passwordSignup } from "../../../app/api/auth/signup/route";
+import { sendTransactionalEmail } from "../email-sender";
 import { createClient } from "@supabase/supabase-js";
 import type { Database, Json } from "../database.types";
 import { NextRequest } from "next/server";
@@ -11,6 +13,7 @@ import { getSupabaseClient } from "../supabase";
 import { wordpressFlow } from "../wordpress-flow";
 import { confirmAndContinue, exchangeSignup, finishWordPressPreview } from "../wordpress-registration";
 
+vi.mock("../email-sender", () => ({ sendTransactionalEmail: vi.fn(async () => undefined) }));
 vi.mock("../audit-log", () => ({
   logAudit: vi.fn(),
   extractRequestMeta: () => ({ ip: "192.0.2.1", ua: "test" }),
@@ -356,7 +359,65 @@ test.runIf(process.env.RC_WORDPRESS_IDENTITY === "1")(
         .eq("id", linked.membershipId)
         .throwOnError();
       expect(await (await begin()).login()).toEqual({ step: "unavailable" });
+      // Race the actual password route with a verified, pending WordPress
+      // signup. Use both fixed orderings as well as concurrent requests.
+      vi.stubEnv("ATOMIC_PASSWORD_SIGNUP", "true");
+      for (const order of ["password", "wordpress", "concurrent"] as const) {
+        vi.mocked(sendTransactionalEmail).mockClear();
+        const address = randomUUID() + "@example.invalid";
+        profile.ID++;
+        profile.email = address;
+        const pendingSignup = await begin();
+        const verifiedProfile = await pendingSignup.finish();
+        if (verifiedProfile.step !== "confirm-signup") throw new Error("Missing proof");
+        const labels = ["Password " + randomUUID(), "WordPress " + randomUUID()];
+        const password = () => passwordSignup(new NextRequest(origin + "/api/auth/signup", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            email: address.toUpperCase(), password: randomUUID(),
+            workspace_name: labels[0], turnstile_token: "synthetic",
+          }),
+        }));
+        const wordpress = () => confirmAndContinue(new Request(origin + "/confirm", {
+          method: "POST",
+          headers: { origin, cookie: pendingSignup.pair, "content-type": "application/json" },
+          body: JSON.stringify({
+            ...verifiedProfile, name: labels[1], confirmed: true, turnstile_token: "synthetic",
+          }),
+        }), origin, flow);
+        let pw: Response, wp: Response;
+        if (order === "password") {
+          pw = await password();
+          wp = await wordpress();
+        } else if (order === "wordpress") {
+          wp = await wordpress();
+          pw = await password();
+        } else {
+          [pw, wp] = await Promise.all([password(), wordpress()]);
+        }
+        expect([[201, 400], [409, 200]]).toContainEqual([pw.status, wp.status]);
+        if (order !== "concurrent") expect(pw.ok).toBe(order === "password");
+        expect(sendTransactionalEmail).toHaveBeenCalledTimes(pw.ok ? 1 : 0);
+        expect(wp.headers.has("set-cookie")).toBe(wp.ok);
+        const winner = labels[pw.ok ? 0 : 1];
+        const { data: organization } = await db.from("organizations").select("id,name")
+          .in("name", labels).single().throwOnError();
+        expect(organization.name).toBe(winner);
+        const { data: client } = await db.from("clients").select("id,name,org_id")
+          .in("name", labels).single().throwOnError();
+        expect(client).toMatchObject({ name: winner, org_id: organization.id });
+        const { data: owner } = await db.from("workspace_users").select("id,workspace_id,role")
+          .eq("email", address).single().throwOnError();
+        expect(owner).toMatchObject({ workspace_id: client.id, role: "owner" });
+        const body = await pw.json();
+        if (pw.ok) {
+          expect(verifyClientJWT(body.token)).toMatchObject({ workspaceId: client.id, userId: owner.id });
+        } else expect(body).not.toHaveProperty("token");
+        expect((await (await begin()).finish()).step).toBe(pw.ok ? "sign-in-to-link" : "continue-login");
+      }
     } finally {
+      vi.unstubAllEnvs();
       vi.unstubAllGlobals();
     }
   },

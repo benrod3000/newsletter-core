@@ -25,7 +25,7 @@ export function wordpressHandler(stage: Stage) {
     const secret = env.WORDPRESS_CLIENT_SECRET;
     const siteKey = env.TURNSTILE_SITE_KEY;
     if (
-      env.WORDPRESS_LOGIN_ENABLED !== "true" ||
+      env.WORDPRESS_LOGIN_ENABLED !== "true" || env.ATOMIC_PASSWORD_SIGNUP !== "true" ||
       !origin?.startsWith("https://") || new URL(req.url).origin !== origin ||
       !clientId || !/^\d+$/.test(clientId) || !secret?.trim() ||
       !siteKey || !/^[a-zA-Z0-9_-]{1,128}$/.test(siteKey) ||

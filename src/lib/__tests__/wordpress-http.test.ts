@@ -27,6 +27,9 @@ test("all WordPress endpoints stay dark unless explicitly configured on the righ
   vi.stubEnv("WORDPRESS_LOGIN_ENABLED", "");
   await closed();
   vi.stubEnv("WORDPRESS_LOGIN_ENABLED", "true");
+  vi.stubEnv("ATOMIC_PASSWORD_SIGNUP", "");
+  await closed();
+  vi.stubEnv("ATOMIC_PASSWORD_SIGNUP", "true");
   vi.stubEnv("WORDPRESS_ORIGIN", "https://other.invalid");
   await closed();
   vi.stubEnv("WORDPRESS_ORIGIN", origin);

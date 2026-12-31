@@ -23,6 +23,7 @@ test("a browser can confirm once on the callback site and recover after cookie l
   expect(base).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
   const db = getSupabaseClient();
   vi.stubEnv("WORDPRESS_LOGIN_ENABLED", "true");
+  vi.stubEnv("ATOMIC_PASSWORD_SIGNUP", "true");
   vi.stubEnv("WORDPRESS_ORIGIN", origin);
   vi.stubEnv("WORDPRESS_CLIENT_ID", "123");
   vi.stubEnv("WORDPRESS_CLIENT_SECRET", "fixture");
