@@ -9,7 +9,7 @@ import { expect, test, vi } from "vitest";
 import { verifyClientJWT, verifyPendingTOTPJWT } from "../jwt";
 import { getSupabaseClient } from "../supabase";
 import { wordpressFlow } from "../wordpress-flow";
-import { confirmAndContinue, exchangeSignup } from "../wordpress-registration";
+import { confirmAndContinue, exchangeSignup, finishWordPressPreview } from "../wordpress-registration";
 
 vi.mock("../audit-log", () => ({
   logAudit: vi.fn(),
@@ -279,23 +279,52 @@ test.runIf(process.env.RC_WORDPRESS_IDENTITY === "1")(
       profile.email = "changed@example.invalid";
       expect(await (await begin()).login()).toEqual({ step: "unavailable" });
       profile.email = email;
+      // The callback sees an owner without MFA. Redemption must pick up
+      // both a role downgrade and newly enabled MFA before issuing anything.
+      const attempt = await begin();
+      const handoff = await finishWordPressPreview(
+        new Request(origin + "/api/auth/oauth/wordpress/callback?" + attempt.query, {
+          headers: { cookie: attempt.pair },
+        }),
+        origin,
+        flow,
+      );
+      if (!(handoff instanceof Response) || handoff.status !== 303)
+        throw new Error("Expected returning handoff");
+      const exchangeCookie = handoff.headers.get("set-cookie")!.split(";")[0];
       const secret = generateTOTPSecret();
       await db
         .from("workspace_users")
-        .update({ totp_enabled: true, totp_secret: secret })
+        .update({ role: "viewer", totp_enabled: true, totp_secret: secret })
         .eq("id", linked.membershipId)
         .throwOnError();
       expect(await (await begin()).finish()).toEqual({
         ...linked,
         step: "require-totp",
       });
-      const challenge = await (await begin()).login();
+      const completed = vi.fn();
+      const redeem = () => exchangeSignup(
+        new Request(origin + "/api/auth/oauth/wordpress/exchange", {
+          method: "POST",
+          headers: {
+            origin,
+            "content-type": "application/json",
+            cookie: attempt.pair + "; " + exchangeCookie,
+          },
+        }),
+        origin,
+        flow,
+        completed,
+      );
+      const challenge = await (await redeem()).json();
+      expect((await redeem()).status).toBe(403);
+      expect(completed).not.toHaveBeenCalled();
       if (challenge.step !== "totp-pending")
         throw new Error("Expected MFA challenge");
       expect(challenge).not.toHaveProperty("token");
       expect(verifyClientJWT(challenge.partialToken)).toBeNull();
       const pending = verifyPendingTOTPJWT(challenge.partialToken);
-      expect(pending).toMatchObject({ ...claims, aud: "totp_pending" });
+      expect(pending).toMatchObject({ ...claims, role: "viewer", aud: "totp_pending" });
       expect(pending!.exp - pending!.iat).toBe(300);
       const verify = (code: string) =>
         verifySecondFactor(
@@ -318,6 +347,7 @@ test.runIf(process.env.RC_WORDPRESS_IDENTITY === "1")(
       const verified = await accepted.json();
       expect(verifyClientJWT(verified.token)).toMatchObject({
         ...claims,
+        role: "viewer",
         aud: "session",
       });
       await db
