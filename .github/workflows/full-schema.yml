@@ -139,7 +139,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: benrod3000/newsletter
-          ref: c93939934dc2c2bb5ab6cad6ff8e30119082a757
+          ref: 52b57825f55113c500b3e5e67a4f717dbe328d53
           path: wp-preview-frontend
           persist-credentials: false
       - name: Build the pinned Veloce frontend in preview mode
@@ -154,6 +154,12 @@ jobs:
             echo 'Ordinary build exposed the WordPress preview route'
             exit 1
           fi
+          if compgen -G 'dist/assets/WordPressContinue-*.js' > /dev/null; then
+            echo 'Disabled build retained the WordPress continuation bundle'
+            exit 1
+          fi
+          VITE_WORDPRESS_LOGIN_ENABLED=true VITE_API_URL=https://newsletter-core.vercel.app npm run build
+          grep -RFq '/oauth/wordpress/continue' dist/assets --include='*.js'
           npm run build -- --mode wordpress-preview
           grep -RFq '/oauth/wordpress/continue' dist/assets --include='*.js'
       - name: Test signup and dashboard over private HTTPS with disposable Supabase
