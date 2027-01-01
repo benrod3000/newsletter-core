@@ -1,3 +1,4 @@
+import { legacyImportMatches } from "@/lib/import-existing-emails";
 import { parseCsv } from "@/lib/parse-csv";
 import { NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
@@ -119,6 +120,19 @@ export const POST = withWorkspace<{ workspaceId: string }>(
     ["longitude", "longitude"],
   ];
 
+  // The dashboard repeats the header for every chunk. Reject unfamiliar
+  // columns even when this chunk looks clean: a later chunk could contain
+  // a conflicting opt-out for an address already inserted by this one.
+  if (consentConfirmed) {
+    const supported = new Set(["email", ...mappableFields.map(([, header]) => header)]);
+    if (headers.some((header) => !supported.has(header))) {
+      return NextResponse.json(
+        { error: "This file has extra columns that may include opt-outs. Uncheck email permission to import without consent, or use the sample format with opted-in contacts only." },
+        { status: 422 }
+      );
+    }
+  }
+
   /** A finite coordinate in range, or null. Text columns tolerate junk; these do not. */
   function parseCoordinate(value: string, max: number): number | null {
     const n = Number.parseFloat(value);
@@ -180,7 +194,7 @@ export const POST = withWorkspace<{ workspaceId: string }>(
       // loudly: one "N/A" or "01/15/1990" in a spreadsheet would abort every row
       // in its batch with a 500, after earlier batches had already committed. Drop the unparseable value, keep the subscriber, say so.
       if (key === "date_of_birth" && !isIsoDate(record[header])) {
-        skipped.push(`Row ${i + 2}: ignored date_of_birth "${record[header]}" (expected YYYY-MM-DD)`);
+        skipped.push(`Row ${i + 2}: ignored date_of_birth (expected YYYY-MM-DD)`);
         continue;
       }
 
@@ -190,7 +204,7 @@ export const POST = withWorkspace<{ workspaceId: string }>(
       if (key === "latitude" || key === "longitude") {
         const parsed = parseCoordinate(record[header], key === "latitude" ? 90 : 180);
         if (parsed === null) {
-          skipped.push(`Row ${i + 2}: ignored ${key} "${record[header]}" (expected a number)`);
+          skipped.push(`Row ${i + 2}: ignored ${key} (expected a number)`);
           continue;
         }
         subscriber[key] = parsed;
@@ -223,11 +237,16 @@ export const POST = withWorkspace<{ workspaceId: string }>(
   // Batched rather than one round trip per row. The previous version awaited a
   // separate Supabase call for every line, so a full file meant one sequential
   // request per contact - slow enough to risk the function timeout by itself.
+  const legacy = await legacyImportMatches(workspaceId, new Set(toUpsert.map(row => String(row.email))));
+  if (!legacy) {
+    return NextResponse.json({ error: "Could not check existing contacts. Retry this import." }, { status: 503 });
+  }
+  const pending = toUpsert.filter(row => !legacy.has(String(row.email)));
   let processed = 0;
-  let attempted = 0;
+  let attempted = toUpsert.length - pending.length;
 
-  for (let i = 0; i < toUpsert.length; i += BATCH) {
-    const batch = toUpsert.slice(i, i + BATCH);
+  for (let i = 0; i < pending.length; i += BATCH) {
+    const batch = pending.slice(i, i + BATCH);
     const { data, error } = await supabase
       .from("subscribers")
       // Rows are built field by field from the CSV header allowlist, which is
@@ -240,7 +259,7 @@ export const POST = withWorkspace<{ workspaceId: string }>(
     // successful import that happened to process nothing.
     if (error) {
       return NextResponse.json(
-        { error: `Import failed: ${error.message}`, processed, existing: attempted - processed },
+        { error: "Import stopped. Check your list before retrying.", processed, existing: attempted - processed },
         { status: 500 }
       );
     }

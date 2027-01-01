@@ -6,6 +6,8 @@ import type { NextRequest } from "next/server";
  * overwrite its suppression, unsubscribe, or consent state.
  * Supabase's ignoreDuplicates option produces ON CONFLICT DO NOTHING.
  */
+const lookup = vi.fn();
+vi.mock("@/lib/import-existing-emails", () => ({ legacyImportMatches: lookup }));
 const upsert = vi.fn();
 const select = vi.fn();
 const logAudit = vi.fn();
@@ -45,6 +47,7 @@ function request(csv: string, extra: Record<string, unknown> = {}) {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  lookup.mockResolvedValue(new Set());
   upsert.mockReturnValue({ select });
   select.mockResolvedValue({ data: [{ id: "new-1" }], error: null });
 });
@@ -93,14 +96,74 @@ describe("workspace subscriber CSV import", () => {
     expect(upsert).not.toHaveBeenCalled();
   });
 
+  it.each(["status", "consent_email_marketing", "Email Marketing Status", "Suppressed", "custom_flag"])(
+    "blocks blanket permission before the first write for %s across chunks",
+    async (header) => {
+      const options = { confirmed: true, consent_confirmed: true };
+      for (const row of ["A@example.com,subscribed", "a@example.com,unsubscribed"]) {
+        const res = await invoke(request(`email,"${header}"\n${row}`, options));
+        expect(res.status).toBe(422);
+        expect((await res.json()).error).toContain("Uncheck email permission");
+      }
+      expect(upsert).not.toHaveBeenCalled();
+    }
+  );
+
+  it("imports mixed statuses without granting permission when unchecked", async () => {
+    const res = await invoke(request("email,status\na@example.com,subscribed\nb@example.com,unsubscribed", { confirmed: true }));
+    expect(res.status).toBe(200);
+    const [rows, options] = upsert.mock.calls[0];
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.consent_email_marketing).toBe(false);
+      expect(row.consented_at).toBeUndefined();
+    }
+    expect(options.ignoreDuplicates).toBe(true);
+  });
+
+  it("accepts attested contacts in the supported format", async () => {
+    const res = await invoke(request("email,first_name,city\nfan@example.com,Joe,Los Angeles", { consent_confirmed: true }));
+    expect(res.status).toBe(200);
+    expect(upsert.mock.calls[0][0][0].consent_email_marketing).toBe(true);
+  });
+
   it("reports committed rows when a later batch fails", async () => {
     const lines = Array.from({ length: 501 }, (_, i) => `person${i}@example.com`);
     select
       .mockResolvedValueOnce({ data: Array.from({ length: 500 }, (_, i) => ({ id: String(i) })), error: null })
-      .mockResolvedValueOnce({ data: null, error: { message: "batch rejected" } });
+      .mockResolvedValueOnce({ data: null, error: { message: "database detail person500@example.com" } });
     const res = await invoke(request(["email", ...lines].join("\n")));
     expect(res.status).toBe(500);
-    expect(await res.json()).toMatchObject({ processed: 500 });
+    expect(await res.json()).toEqual({
+      error: "Import stopped. Check your list before retrying.", processed: 500, existing: 0,
+    });
     expect(upsert).toHaveBeenCalledTimes(2);
   });
+});
+
+it("skips a legacy match and reports it without writing", async () => {
+  lookup.mockResolvedValueOnce(new Set(["fan@example.com"]));
+  const res = await invoke(request("email\nFan@example.com"));
+  expect(res.status).toBe(200);
+  expect(await res.json()).toMatchObject({ processed: 0, existing: 1 });
+  expect(upsert).not.toHaveBeenCalled();
+});
+
+it("stops before writing when existing contacts cannot be checked", async () => {
+  lookup.mockResolvedValueOnce(null);
+  const res = await invoke(request("email\nfan@example.com"));
+  expect(res.status).toBe(503);
+  expect(upsert).not.toHaveBeenCalled();
+});
+
+it("identifies the row and field without copying rejected values", async () => {
+  const res = await invoke(request("email,date_of_birth,latitude,longitude\nfan@example.com,private-date,private-lat,private-lon"));
+  expect(res.status).toBe(200);
+  const body = await res.json();
+  expect(body.skippedDetails).toEqual(expect.arrayContaining([
+    "Row 2: ignored date_of_birth (expected YYYY-MM-DD)",
+    "Row 2: ignored latitude (expected a number)",
+    "Row 2: ignored longitude (expected a number)",
+  ]));
+  expect(JSON.stringify(body)).not.toContain("private-");
 });

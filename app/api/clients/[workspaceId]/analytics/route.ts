@@ -1,4 +1,7 @@
+import { contactSources } from "@/lib/contact-sources";
+import { recentCities } from "@/lib/recent-cities";
 import { countCohortEngagement, type EngagementEvent } from "@/lib/analytics-engagement";
+import { currentEmailCoverage } from "@/lib/current-email-coverage";
 import { fetchAllRows } from "@/lib/paginate";
 import { withWorkspace } from "@/lib/with-workspace";
 import { apiSuccess, apiInternalError } from "@/lib/api-response";
@@ -70,20 +73,7 @@ export const GET = withWorkspace<{ workspaceId: string }>(
       return apiInternalError("Failed to compute subscriber count");
     }
 
-    // Same eligibility predicates as the confirmed email audience in
-    // campaign_audience (migration 074). This is permission to contact, not a
-    // promise of inbox delivery or a campaign-specific recipient count.
-    const { count: reachableEmailCount, error: reachabilityError } = await supabase
-      .from("subscribers")
-      .select("id", { count: "exact", head: true })
-      .eq("workspace_id", workspaceId)
-      .eq("confirmed", true)
-      .eq("suppressed", false)
-      .eq("consent_email_marketing", true)
-      .not("email", "is", null)
-      .neq("email", "");
-
-    if (reachabilityError) console.error("Analytics email reachability count error:", reachabilityError);
+    const coverage = await currentEmailCoverage(supabase, workspaceId);
 
     const { count: locatedCount, error: locationError } = await supabase
       .from("subscribers").select("id", { count: "exact", head: true })
@@ -139,7 +129,7 @@ export const GET = withWorkspace<{ workspaceId: string }>(
     const windowSubscribers = await fetchAllRows((afterId, pageSize) => {
       let q = supabase
         .from("subscribers")
-        .select("id, created_at")
+        .select("id, created_at, city, region, country, consent_source")
         .eq("workspace_id", workspaceId)
         .gte("created_at", startDate.toISOString())
         .lt("created_at", new Date(now).toISOString())
@@ -148,6 +138,21 @@ export const GET = withWorkspace<{ workspaceId: string }>(
       if (afterId) q = q.gt("id", afterId);
       return q;
     });
+
+    // Keep the optional comparison bounded and independent of the growth chart.
+    const historyLimit = 10000;
+    const priorCities = newSubscribers >= 2 && prevNewSubscribersCount != null &&
+      prevNewSubscribersCount > 0 && prevNewSubscribersCount <= historyLimit
+      ? await fetchAllRows((afterId, pageSize) => {
+          let q = supabase.from("subscribers").select("id, city, region, country")
+            .eq("workspace_id", workspaceId)
+            .gte("created_at", priorStartDate.toISOString())
+            .lt("created_at", startDate.toISOString())
+            .order("id", { ascending: true }).limit(pageSize);
+          if (afterId) q = q.gt("id", afterId);
+          return q;
+        }, { hardCap: historyLimit }).catch(() => null)
+      : null;
 
     for (const row of windowSubscribers) {
       if (!row.created_at) continue;
@@ -305,7 +310,8 @@ export const GET = withWorkspace<{ workspaceId: string }>(
 
     return apiSuccess({
       total_subscribers: totalSubscribers || 0,
-      reachable_email_subscribers: reachabilityError ? null : reachableEmailCount,
+      reachable_email_subscribers: coverage.eligible,
+      tracking_permitted_email_subscribers: coverage.permitted,
       located_subscribers: locationError ? null : locatedCount,
       email_messages_sent: currentSummary.email_messages_sent,
       recorded_unique_opens: currentSummary.recorded_unique_opens,
@@ -316,6 +322,9 @@ export const GET = withWorkspace<{ workspaceId: string }>(
       avg_open_rate: currentSummary.avg_open_rate,
       avg_click_rate: currentSummary.avg_click_rate,
       subscriber_growth: subscriberGrowth,
+      contact_sources: contactSources(windowSubscribers, newSubscribersCount),
+      recent_cities: recentCities(windowSubscribers, newSubscribersCount,
+        priorCities ? { rows: priorCities, expected: prevNewSubscribers } : undefined),
       top_campaigns: topCampaigns,
       previous: {
         new_subscribers: prevNewSubscribers,

@@ -33,6 +33,10 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
       if (error || count === null) return null;
       return count;
     }
+    const sourceResult = await db.rpc("form_link_counts", {
+      p_workspace: ctx.workspaceId, p_start: start, p_end: end,
+    });
+    const sources = sourceResult.error ? null : sourceResult.data as Record<string, Record<string, { total: number; new: number; existing: number; unknown: number; cities: { name: string; count: number }[] }>> | null;
     const widgets = [];
     // At most eight concurrent count requests, with no raw event row transfer.
     for (let i = 0; i < rows.length; i += 4) {
@@ -41,7 +45,10 @@ export const GET = withWorkspace(async ({ req, ctx, db }) => {
           eventCount(row.id, "impression"), eventCount(row.id, "submission"),
         ]);
         const rate = formConversionRate(impressions, submissions);
-        return { ...row, impressions, submissions, conversionRate: rate === null ? null : rate.toFixed(1) + "%", conversionRatePercent: rate };
+        const breakdown = sources?.[row.id] ?? {};
+        const counts = Object.fromEntries(Object.entries(breakdown).map(([label, value]) => [label, value.total]));
+        const linkSources = sources && Object.values(counts).reduce((sum, n) => sum + n, 0) === submissions ? counts : null;
+        return { ...row, linkSources, contactBreakdown: linkSources ? breakdown : null, impressions, submissions, conversionRate: rate === null ? null : rate.toFixed(1) + "%", conversionRatePercent: rate };
       })));
     }
     return NextResponse.json({ widgets, period: { days, start, end } });

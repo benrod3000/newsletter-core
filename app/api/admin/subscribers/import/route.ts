@@ -1,3 +1,4 @@
+import { legacyImportMatches } from "@/lib/import-existing-emails";
 import { parseCsv } from "@/lib/parse-csv";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
@@ -96,7 +97,7 @@ export async function POST(req: NextRequest) {
     const cols = lines[i];
     const email = cols[emailIdx]?.toLowerCase().trim();
     if (!email || !isValidEmail(email)) {
-      skipped.push(`Row ${i + 1}: invalid email "${cols[emailIdx] ?? ""}"`);
+      skipped.push(`Row ${i + 1}: invalid or missing email`);
       continue;
     }
 
@@ -124,7 +125,7 @@ export async function POST(req: NextRequest) {
         row.phone_number = normalized;
       } else {
         warnings.push(
-          `Row ${i + 1}: imported without phone number, could not read "${String(row.phone_number)}"`
+          `Row ${i + 1}: ignored phone number (check the country and number)`
         );
         delete row.phone_number;
       }
@@ -139,10 +140,15 @@ export async function POST(req: NextRequest) {
 
   // Insert in batches of 100. Existing workspace/email pairs are not updated:
   // import must never undo unsubscribe, suppression, or consent history.
+  const legacy = await legacyImportMatches(clientId, new Set(rows.map(row => String(row.email))));
+  if (!legacy) {
+    return NextResponse.json({ error: "Could not check existing contacts. Retry this import." }, { status: 503 });
+  }
+  const pending = rows.filter(row => !legacy.has(String(row.email)));
   let processed = 0;
   const BATCH = 100;
-  for (let i = 0; i < rows.length; i += BATCH) {
-    const batch = rows.slice(i, i + BATCH);
+  for (let i = 0; i < pending.length; i += BATCH) {
+    const batch = pending.slice(i, i + BATCH);
     const { data, error } = await supabase
       .from("subscribers")
       // onConflict is "workspace_id,email" because that is the unique key
@@ -152,7 +158,11 @@ export async function POST(req: NextRequest) {
       .upsert(batch as TablesInsert<"subscribers">[], { onConflict: "workspace_id,email", ignoreDuplicates: true })
       .select("id");
     if (error) {
-      return NextResponse.json({ error: `Import failed at row ${i + 1}: ${error.message}` }, { status: 500 });
+      // A batch offset is not a CSV row after filtering. Only report confirmed writes.
+      return NextResponse.json({
+        error: `Import stopped. New contacts confirmed before this batch: ${processed}. Check your list before retrying.`,
+        processed,
+      }, { status: 500 });
     }
     processed += data?.length ?? 0;
   }

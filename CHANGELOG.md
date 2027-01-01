@@ -2,7 +2,130 @@
 
 The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
 
+## January 1, 2027
+
+- Count stale pending dispatches across all jobs before daily recovery. Report a positive count or a failed check through the existing error logger. See [delivery review](docs/delivery-review.md). No change to retry policy, schedule or schema.
+
+## December 31, 2026
+
+- Keep rejected field values and database messages out of workspace and admin CSV diagnostics. Admin batch failures report confirmed inserts instead of an inferred file row. Import permissions and conflict handling stay unchanged.
+
+- Stage a single database transaction for password signup. WordPress login stays disabled until both signup paths coordinate on the same email address.
+
+- Stage WordPress.com sign-in behind a switch that defaults to off. The database script requires a separate rollout. Completed sessions use the existing login history.
+
+## December 29, 2026
+
+- Add an isolated WordPress.com signup and returning login rehearsal. CI supplies the identity store on disposable Supabase and simulates the provider. No production migration, public login route or change to existing providers.
+
+- Stage the WordPress.com Connect identity checks for profile-only tokens, verified email and explicit account linking. This module has no public endpoint, database writes or session creation. Activation still requires provider configuration, a verified profile response and browser-bound single-use state storage.
+
+- Respect the form owner’s device location setting before resolving coordinates or matching retry payloads. IP-only forms ignore device coordinates from old clients. Existing forms keep their behavior without a migration.
+
+- Count distinct local dates for each weekday and hour in Email activity. Repeated events and both occurrences of a fall-back hour on one date count toward one active date. Return aggregate counts only, using the existing event query.
+
+- Report counts of recent contacts with capture form, import or unknown creation markers in the existing workspace analytics query. Exclude the legacy consent backfill from known imports. Missing markers, including imports without a permission assertion, remain unknown. No raw source values, additional queries or consent changes.
+
+## December 28, 2026
+
+- Compare featured city additions against the preceding equal window using the same workspace and normalized location fields. Include prior city coverage. Skip comparisons for empty history, more than 10,000 prior additions, query failures or incomplete pages. No schema change.
+
+- Summarize up to three recorded cities among recent contact additions from the existing paged workspace query. Keep region and country distinctions. Omit singletons and withhold the summary if row totals disagree. No extra API request or geocoding.
+
+- Add a count-only email summary for a verified workspace list. Use the same confirmed audience count as broadcast review. Return no member details and withhold inconsistent totals. No changes to delivery or list membership.
+
+- Return aggregate email exclusion reasons with applied radius counts. Use the existing campaign audience IDs across every matching page and count each excluded contact once, prioritizing suppression, missing permission and then confirmation. The summary does not change sending or list membership.
+
+- Treat Resend SDK application errors with no HTTP status, a timeout or an unreadable server error as uncertain for keyed sends. Reuse the existing recipient key and consent checks. Unresolved attempts stay pending for review. Unkeyed sends retain their existing policy.
+
+## December 27, 2026
+
+- Add a ten-minute, actor-bound receipt for saving reviewed click matches. The server checks membership again and uses a service-only transaction to recheck the actor, campaign, addresses and permissions, then create one static list. Requires the save_click_list migration before rollout. Remove click-list memberships when tracking or marketing permission, confirmation, suppression or address no longer matches. Preserve ordinary list memberships. Recheck the original click list before each email attempt, including recovery. Reject manual additions and SMS sends to click lists.
+
+- Add an on-demand, read-only click audience review for owners and editors of sent email broadcasts. Return aggregate counts only. Require matching contact ID and address, confirmation, both current permissions and no suppression. Reviews above 50,000 events or 5,000 linked IDs fail without partial counts. No list or delivery job is created.
+
+- Pause permanent erasure in the legacy admin screen and endpoint until the verified request and atomic deletion procedure is ready. A blocked request changes no records. Ordinary workspace removal is unchanged.
+- Withhold legacy individual contact downloads when the audit write cannot be confirmed. Leave email addresses out of the suggested JSON filename.
+
+## December 26, 2026
+
+- List email previews and new delivery queues now require confirmed subscribers with email permission. Pending contacts stay on the list. SMS rules are unchanged.
+
+- Applied map filters can now request the number of contacts eligible for email across all matching pages. An unavailable count leaves the contacts visible.
+
+- I checked a live broadcast in Gmail. The footer worked, but the one-click unsubscribe headers were missing. Veloce now passes both headers to Resend. Download emails also use the one-click endpoint while keeping the confirmation page for anyone who clicks the footer. I checked again after the fix. Gmail received both headers, and the domain’s DKIM signature covered both. I unsubscribed through the footer and verified the test list had zero eligible recipients.
+
+## December 25, 2026
+
+- Campaign tests now stop before dispatch if sandbox mode is on or unknown. A simulated result cannot authorize a broadcast.
+
+- Fixed first-time Google and GitHub signup. The organization, workspace and owner are created together. Concurrent OAuth callbacks for one verified address reuse the same workspace.
+
+- Fixed the first redirect for Google and GitHub sign-in. Both now send the registered client ID under the name the provider expects.
+
+- Keep contacts without email permission during ordinary single and bulk deletion so CSV reimports cannot reset their consent.
+
+- Skip the provider check when sandbox status is missing. The test email endpoint already blocks this case.
+
+- Report sandbox mode without probing providers. Keep unverified keys and senders unknown. Check viewer export denial on disposable Supabase.
+
+- Provider tests now require an owner, a saved sender and an explicitly non-sandbox workspace. Use the primary campaign sender first, label Resend correctly and report provider acceptance only when the dispatcher confirms it.
+
+- Preserve pending reconciliation after an uncertain email dispatch if a later permission check stops the retry or the retry is rejected. Close known failures on reserved recipients directly because the legacy completion RPC can leave them pending and ineligible for reclaim. No schema changes.
+
+- Both CSV routes check legacy mixed-case and padded addresses within the workspace before writing. Skip matches without changing consent and stop the request if lookup fails. Exact uniqueness still handles concurrent normalized CSV writes. No historical deduplication or protection against concurrent non-normalized writes by other systems.
+
+## December 24, 2026
+
+- Workspace CSV imports reject file-wide marketing consent with HTTP 422 before writes if any header is outside the supported contact fields. Unchecked imports still insert new contacts without consent and skip existing addresses. This does not synchronize suppression lists.
+
+- Skip Capture Form download emails unless the workspace explicitly has sandbox mode off. Retain the immediate file fallback.
+
+- Require explicit device_location_consent for browser coordinates. Older forms fall back to configured IP estimates. The submission retry key remains unchanged.
+- Show the three largest current city groups per acquisition link with at least five distinct new contacts each.
+- Separate new contacts, existing matches and unclassified historical submissions by link. Record optional, allowlisted form link labels and report submission totals by link. Apply the link_source migration before deploying the submit endpoint.
+
+- Email activity supports open and click counts by local hour and weekday with historical timezone offsets. Opens remain the default.
+
+### Contact privacy
+
+- Add a read-only email collision inventory and disposable mixed-case reimport test. CSV behavior remains unchanged.
+
+- Omit raw email addresses from new automatic cleanup audit entries. Existing records are unchanged.
+- Block legacy admin deletion for suppressed contacts or missing email consent. Exercise reimport and campaign eligibility in disposable database checks.
+- Honor workspace restrictions on owner exports and deletion. Restrict deletion to owners and omit database error details from failure responses. Atomic erasure remains pending.
+
+## December 18, 2026
+
+### Capture Form delivery checks
+
+- Recheck the saved address and suppression before download email delivery. Skip sending on failed or missing lookups. Record the conversion before attempting delivery and preserve the saved response on ambiguous provider errors.
+- No migration. Conversion recording remains best effort. Interrupted requests have no durable delivery queue and keyed replays do not resend.
+
+### Narrower contact privacy downloads
+
+- Use explicit fields for workspace and legacy admin contact exports; exclude subscriber action tokens, unreviewed URL/event metadata and internal note author IDs. Preserve existing workspace scoping, raw subject network fields and allowlisted network geography. Label downloads as partial subject-record exports, not complete access responses. Legacy admin downloads require owner access, return generic errors on event-read failures, and are no-store. Legacy event reads use bounded keyset pagination and reject oversized responses rather than silently truncating. Related detached records, retention and reviewed-request workflows remain unresolved. No schema migration or deletion.
+
+### Current tracking permission coverage
+
+- Analytics includes the current count of email-eligible contacts with explicit tracking permission. Missing or inconsistent counts remain unavailable. Historical send denominators and recipient records are unchanged. No migration or backfill.
+
+### Capture Form retention preview
+
+- Add owner-only, workspace-scoped counts for submissions older than 30, 90, 180 or 365 days. Count missing timestamps separately. No raw values, automatic expiration or deletion. The preview covers submission columns only. Counts are independent reads, not a transaction.
+- Release the API before the dashboard. No migration is needed.
+
 ## December 17, 2026
+
+### Capture Form text permission
+
+- Respect the SMS switch on public forms. Reject stale or implicit grants before contact writes. For new contacts, require the explicit checkbox version, a configured phone field and a normalized phone. Preserve existing choices on repeat submissions and conditionally fill missing unconsented numbers. No migration or historical repair. This does not verify phone ownership or enable sending.
+- Roll out the API before the matching form renderer. Refresh cached forms if text choices are rejected.
+
+### Capture Form submission reliability (#52)
+
+- Stop before delivery and conversion when required membership or submission persistence fails. Same-attempt retries use a scoped submission UUID. Only the insert winner initiates delivery. No schema change. Deploy the API first.
+- Contact and membership changes can precede a failed response write. Delivery and analytics remain best effort after persistence. A replay acknowledges storage only. Older clients without an attempt ID retain their existing retry semantics.
 
 ### Verified production release (backend #43, frontend #58)
 

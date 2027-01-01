@@ -1,0 +1,25 @@
+.rejoin {
+  box-sizing: border-box;
+  margin: clamp(32px, 12vh, 128px) auto;
+  padding: 0 24px;
+  max-width: 496px;
+  color: #111;
+  font: 16px/1.55 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.rejoin-sender { border-top: 6px solid; padding-top: 16px; font-weight: 750; }
+.rejoin h1 { font: 800 clamp(34px, 7vw, 48px)/1.08 system-ui; letter-spacing: -.045em; margin: 36px 0 16px; }
+.rejoin p { color: #444; margin: 0 0 24px; }
+.rejoin label { display: block; font-weight: 600; }
+.rejoin input[type=email], .rejoin button {
+  display: block; width: 100%; box-sizing: border-box; min-height: 50px;
+  color: inherit; background: white; font: inherit; border: 2px solid; padding: 12px;
+}
+.rejoin input[type=email] { margin-top: 6px; font-weight: 400; }
+.rejoin .rejoin-check { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; }
+.rejoin input[type=checkbox] { flex: none; width: 22px; height: 22px; margin: 2px 0; accent-color: #111; }
+.rejoin button { margin-top: 20px; font-weight: 750; background: #f5e642; cursor: pointer; }
+.rejoin button.secondary { background: transparent; border-color: transparent; text-decoration: underline; margin-top: 8px; }
+.rejoin button:disabled { opacity: .65; cursor: wait; }
+.rejoin :focus-visible { outline: 3px solid #1458ab; outline-offset: 4px; }
+.rejoin [role=alert] { color: #942018; margin: 16px 0; }

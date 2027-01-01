@@ -1,7 +1,9 @@
+import { formLinkSource } from "@/lib/form-link-source";
+import { createHash } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
 import { readFormIpContext, formIpSnapshot } from "@/lib/form-ip-context";
-import { resolveFormLocation } from "@/lib/form-location";
+import { resolveFormLocation, applyDeviceLocationSetting } from "@/lib/form-location";
 import { rateLimit } from "@/lib/rate-limit";
 import { isDisposableEmail } from "@/lib/disposable-emails";
 import { verifyTurnstileToken } from "@/lib/turnstile";
@@ -12,6 +14,7 @@ import { resolveBranding, BRANDING_COLUMNS } from "@/lib/branding";
 import { sendLeadMagnetEmail } from "@/lib/email/lead-magnet";
 import type { TablesUpdate } from "@/lib/database.types";
 import { newCapturePermission } from "@/lib/capture-permission";
+import { smsEnabled } from "@/lib/features";
 import { toE164 } from "@/lib/phone";
 
 const CORS_HEADERS = {
@@ -49,6 +52,7 @@ export async function OPTIONS() {
  *   sms_consent?: boolean,
  *   postal_code?: string,
  *   message?: string,
+ *   device_location_consent?: boolean,
  *   browser_latitude?: number,
  *   browser_longitude?: number,
  *   turnstile_token?: string,
@@ -83,16 +87,20 @@ export async function POST(
   }
 
   let body: {
+    link_source?: unknown;
+    attempt_id?: string;
     email?: string;
     first_name?: string;
     last_name?: string;
     phone?: string;
     sms_consent?: boolean;
+    sms_notice?: string;
     analytics_consent?: boolean;
     permission_version?: string;
     displayed_subscription?: boolean;
     postal_code?: string;
     message?: string;
+    device_location_consent?: boolean;
     browser_latitude?: number;
     browser_longitude?: number;
     turnstile_token?: string;
@@ -104,6 +112,7 @@ export async function POST(
   }
 
   if (!body || typeof body !== "object" ||
+      (body.attempt_id !== undefined && (typeof body.attempt_id !== "string" || !UUID_RE.test(body.attempt_id))) ||
       [body.email, body.first_name, body.last_name, body.phone, body.postal_code, body.message, body.turnstile_token]
         .some(value => value != null && typeof value !== "string")) {
     return NextResponse.json({ error: "Invalid form fields." }, { status: 400, headers: CORS_HEADERS });
@@ -138,7 +147,7 @@ export async function POST(
   // delivering rather than "your download".
   const { data: widget, error: widgetError } = await supabase
     .from("widgets")
-    .select("id, workspace_id, slug, list_id, download_url, asset_id, is_active, type, name, headline, email_subject, email_body, email_heading, subscribe_to_list, collect_location, assets(public_url)")
+    .select("id, workspace_id, slug, list_id, fields, download_url, asset_id, is_active, type, name, headline, email_subject, email_body, email_heading, subscribe_to_list, collect_location, assets(public_url)")
     .eq("id", id)
     .maybeSingle();
 
@@ -190,6 +199,8 @@ export async function POST(
 
   // Capture trusted edge context without an external IP lookup. Respect existing
   // forms that explicitly disabled collection; device coordinates remain optional.
+  // Older embeds may still submit coordinates after the owner turns the prompt off.
+  applyDeviceLocationSetting(widget.fields, body);
   const ipContext = widget.collect_location ? readFormIpContext(req.headers) : null;
   const { submission: submissionGeo, contact: contactGeo, locationSource } = await resolveFormLocation(
     widget.collect_location, body, async () => ipContext?.location ?? null
@@ -204,9 +215,57 @@ export async function POST(
     ? ipContext?.location?.country ?? null : null;
   const finalPhone = toE164(body.phone, phoneCountry);
   const finalMessage = body.message?.trim().slice(0, 2000) || null;
-  const smsConsentGiven = body.sms_consent === true;
+  // Older SMS-list embeds inferred consent from the form type. Require a
+  // separate affirmative choice, a displayed phone field and a usable number.
+  const phoneField = (widget.fields as { phone?: { required?: boolean } } | null)?.phone;
+  const smsConsentGiven = body.sms_consent === true && body.sms_notice === "sms-checkbox-v1"
+    && smsEnabled() && phoneField?.required === true && finalPhone !== null;
+  if (widget.type === "sms_list" && !smsEnabled()) {
+    return NextResponse.json({ error: "Text signups are currently unavailable." },
+      { status: 503, headers: CORS_HEADERS });
+  }
+  if (!smsConsentGiven && (widget.type === "sms_list" || body.sms_consent === true)) {
+    return NextResponse.json({ error: "Refresh the form and check your phone number and text preference." },
+      { status: 400, headers: CORS_HEADERS });
+  }
 
-  const { subscriberId, suppressed, unsubscribeToken, error: subscriberError } = await resolveSubscriber({
+  // Use the existing submission primary key as the delivery gate. Never let
+  // an anonymous client choose a raw database ID or collide across forms.
+  let submissionId: string | null = null;
+  if (body.attempt_id) {
+    const hash = createHash("sha256").update(JSON.stringify([
+        workspaceId, widget.id, body.attempt_id, email, finalFirstName, finalLastName,
+        body.phone, smsConsentGiven, finalMessage, body.postal_code, body.browser_latitude,
+        body.browser_longitude, body.analytics_consent, body.permission_version, subscribes,
+      ])).digest();
+    // UUIDv8 with a custom SHA-256 payload.
+    hash[6] = (hash[6] & 0x0f) | 0x80;
+    hash[8] = (hash[8] & 0x3f) | 0x80;
+    submissionId = [hash.subarray(0, 4), hash.subarray(4, 6), hash.subarray(6, 8),
+      hash.subarray(8, 10), hash.subarray(10, 16)].map(part => part.toString("hex")).join("-");
+  }
+  const saveFailed = () => NextResponse.json(
+    { error: "We couldn't confirm your submission. Please retry without changing your answers." },
+    { status: 503, headers: CORS_HEADERS }
+  );
+  const findSubmission = (key: string) => supabase.from("widget_submissions")
+    .select("id").eq("workspace_id", workspaceId).eq("widget_id", widget.id)
+    .eq("id", key).maybeSingle();
+  // A saved submission does not establish whether the provider accepted mail.
+  const replay = () => NextResponse.json({
+    ok: true, replayed: true,
+    download_url: widget.type === "coupon" ? downloadUrl : null,
+  }, { headers: CORS_HEADERS });
+  if (submissionId) {
+    const prior = await findSubmission(submissionId);
+    if (prior.error) {
+      logError(prior.error, { route: "public.forms.submit.lookup", widgetId: id });
+      return saveFailed();
+    }
+    if (prior.data) return replay();
+  }
+
+  const { subscriberId, createdContact, suppressed, unsubscribeToken, error: subscriberError } = await resolveSubscriber({
     supabase,
     workspaceId,
     email,
@@ -237,14 +296,20 @@ export async function POST(
   // A suppressed person is never re-added regardless: they opted out, and a form
   // submission is not a fresh opt-in.
   if (listId && widget.subscribe_to_list && !suppressed) {
-    const { data: existingMembership } = await supabase
+    const membership = () => supabase
       .from("subscriber_list_memberships")
       .select("id")
       .eq("subscriber_id", subscriberId)
+      .eq("workspace_id", workspaceId)
       .eq("list_id", listId)
       .maybeSingle();
 
-    if (!existingMembership) {
+    const existing = await membership();
+    if (existing.error) {
+      logError(existing.error, { route: "public.forms.submit.membership", widgetId: id });
+      return saveFailed();
+    }
+    if (!existing.data) {
       const { error } = await supabase.from("subscriber_list_memberships").insert({
         subscriber_id: subscriberId,
         list_id: listId,
@@ -252,13 +317,15 @@ export async function POST(
         workspace_id: workspaceId,
       });
 
-      if (error) {
+      if (error && !(error.code === "23505" && (await membership()).data)) {
         logError(error, { route: "public.forms.submit.membership", widgetId: id });
+        return saveFailed();
       }
     }
   }
 
   const { error: submissionError } = await supabase.from("widget_submissions").insert({
+    ...(submissionId ? { id: submissionId } : {}),
     widget_id: widget.id,
     subscriber_id: subscriberId,
     // NOT NULL since migration 048.
@@ -276,7 +343,30 @@ export async function POST(
   });
 
   if (submissionError) {
+    if (submissionId && submissionError.code === "23505" && (await findSubmission(submissionId)).data) {
+      return replay();
+    }
     logError(submissionError, { route: "public.forms.submit.record", widgetId: id });
+    return saveFailed();
+  }
+
+  // Count the saved response independently of the outcome of the email request.
+  try {
+    const { error: eventError } = await supabase.from("widget_events").insert({
+      widget_id: widget.id,
+      workspace_id: workspaceId,
+      event_type: "submission",
+      link_source: formLinkSource(body.link_source),
+      created_contact: createdContact ?? null,
+      subscriber_id: subscriberId,
+      occurred_at: new Date().toISOString(),
+    });
+
+    if (eventError) {
+      logError(eventError, { route: "public.forms.submit.event", widgetId: id });
+    }
+  } catch (error) {
+    logError(error, { route: "public.forms.submit.event", widgetId: id });
   }
 
   // Someone who has unsubscribed or bounced must not be mailed again just
@@ -295,58 +385,66 @@ export async function POST(
     // Only lead magnets. A coupon widget stores its code in this same column and
     // shows it on screen, and a feedback widget has nothing to deliver.
     if (downloadUrl && widget.type === "lead_magnet") {
-      // The workspace's logo and colours, so the first email a subscriber ever
-      // gets looks like the site they signed up on. A failed read is not worth
-      // blocking delivery over - resolveBranding falls back to the defaults.
-      const { data: brandRow } = await supabase
-        .from("clients")
-        .select(BRANDING_COLUMNS)
-        .eq("id", workspaceId)
-        .maybeSingle();
+      try {
+        // Transactional delivery bypasses campaign dispatch. Check sandbox here too.
+        const { data: brandRow, error: workspaceError } = await supabase
+          .from("clients")
+          .select(`${BRANDING_COLUMNS}, sandbox_mode`)
+          .eq("id", workspaceId)
+          .maybeSingle();
 
-      const { data: savedPermission, error: permissionError } = await supabase
-        .from("subscribers")
-        .select("consent_analytics_tracking")
-        .eq("id", subscriberId)
-        .eq("workspace_id", workspaceId)
-        .eq("suppressed", false)
-        .maybeSingle();
-      const result = await sendLeadMagnetEmail({
-        trackingAllowed: permission.consent_analytics_tracking && !permissionError && savedPermission?.consent_analytics_tracking === true,
-        email,
-        subscriberId,
-        leadUrl: downloadUrl,
-        leadTitle,
-        branding: resolveBranding(brandRow),
-        unsubscribeToken,
-        baseUrl: getApiBaseUrl(req),
-        audienceName: widget.name,
-        emailSubject: widget.email_subject,
-        emailBody: widget.email_body,
-        emailHeading: widget.email_heading,
-      });
-      leadMagnetSent = result.sent;
-      if (!result.sent) {
-        leadMagnetReason = result.reason;
-        logError(new Error("Lead magnet email not sent"), {
-          route: "public.forms.submit.lead-magnet",
-          widgetId: id,
-          reason: result.reason,
+        const { data: savedPermission, error: permissionError } = await supabase
+          .from("subscribers")
+          .select("consent_analytics_tracking")
+          .eq("id", subscriberId)
+          .eq("workspace_id", workspaceId)
+          .eq("email", email)
+          .eq("suppressed", false)
+          .maybeSingle();
+
+        // A suppressed, deleted or reassigned address no longer matches.
+        // A failed lookup also cannot establish that it is safe to send.
+        if (workspaceError || !brandRow || brandRow.sandbox_mode !== false) {
+          if (workspaceError) logError(workspaceError, { route: "public.forms.submit.sandbox", widgetId: id });
+          leadMagnetReason = "Email delivery unavailable.";
+        } else if (permissionError || !savedPermission) {
+          if (permissionError) {
+            logError(permissionError, { route: "public.forms.submit.recheck", widgetId: id });
+          }
+          leadMagnetReason = "Email delivery unavailable.";
+        } else {
+          const result = await sendLeadMagnetEmail({
+            trackingAllowed: permission.consent_analytics_tracking && savedPermission.consent_analytics_tracking === true,
+            email,
+            subscriberId,
+            leadUrl: downloadUrl,
+            leadTitle,
+            branding: resolveBranding(brandRow),
+            unsubscribeToken,
+            baseUrl: getApiBaseUrl(req),
+            audienceName: widget.name,
+            emailSubject: widget.email_subject,
+            emailBody: widget.email_body,
+            emailHeading: widget.email_heading,
+          });
+          leadMagnetSent = result.sent;
+          if (!result.sent) {
+            leadMagnetReason = result.reason;
+            logError(new Error("Lead magnet email not sent"), {
+              route: "public.forms.submit.lead-magnet",
+              widgetId: id,
+              reason: result.reason,
+            });
+          }
+        }
+      } catch {
+        // Provider acceptance may be unknown. Never retry a saved attempt here.
+        leadMagnetReason = "Email delivery could not be confirmed.";
+        logError(new Error("Delivery outcome unknown"), {
+          route: "public.forms.submit.lead-magnet", widgetId: id,
         });
       }
     }
-  }
-
-  const { error: eventError } = await supabase.from("widget_events").insert({
-    widget_id: widget.id,
-    workspace_id: workspaceId,
-    event_type: "submission",
-    subscriber_id: subscriberId,
-    occurred_at: new Date().toISOString(),
-  });
-
-  if (eventError) {
-    logError(eventError, { route: "public.forms.submit.event", widgetId: id });
   }
 
   // The client renders the coupon code or download link from this. It is
@@ -411,6 +509,7 @@ async function resolveSubscriber({
   permission: ReturnType<typeof newCapturePermission>;
 }): Promise<{
   subscriberId: string | null;
+  createdContact?: boolean;
   suppressed: boolean;
   unsubscribeToken: string | null;
   error: unknown;
@@ -459,6 +558,7 @@ async function resolveSubscriber({
     if (!createError && newSub) {
       return {
         subscriberId: newSub.id,
+        createdContact: true,
         suppressed: false,
         unsubscribeToken: newSub.unsubscribe_token,
         error: null,
@@ -494,13 +594,15 @@ async function resolveSubscriber({
 
   if (finalFirstName && !current.first_name) updates.first_name = finalFirstName;
   if (finalLastName && !current.last_name) updates.last_name = finalLastName;
-  if (finalPhone && !current.phone_number) updates.phone_number = finalPhone;
-
-  // Granting consent is recorded; the absence of a tick is not treated as
-  // withdrawal.
-  if (smsConsentGiven && !current.sms_consent) {
-    updates.sms_consent = true;
-    updates.sms_consented_at = new Date().toISOString();
+  // An email match alone does not authorize replacing a phone or reversing
+  // STOP. Only fill a blank, unconsented phone, even if another writer races.
+  if (finalPhone && current.phone_number == null && !current.sms_consent && !current.suppressed) {
+    const { error } = await supabase.from("subscribers")
+      .update({ phone_number: finalPhone })
+      .eq("workspace_id", workspaceId).eq("id", current.id)
+      .is("phone_number", null).eq("suppressed", false)
+      .or("sms_consent.is.null,sms_consent.eq.false");
+    if (error) logError(error, { route: "public.forms.submit.phone", subscriberId: current.id });
   }
 
   // Compare-and-set the location independently of names/consent. A concurrent
@@ -538,6 +640,7 @@ async function resolveSubscriber({
 
   return {
     subscriberId: current.id,
+    createdContact: false,
     suppressed: current.suppressed === true,
     unsubscribeToken: current.unsubscribe_token,
     error: null,

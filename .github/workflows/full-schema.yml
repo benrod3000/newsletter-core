@@ -17,6 +17,24 @@ jobs:
         run: |
           if [ ! -f supabase/config.toml ]; then supabase init; fi
           supabase start
+      - name: Confirm signup functions were installed by migration replay
+        run: |
+          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          DO $grants$
+          DECLARE fn regprocedure;
+          BEGIN
+            FOREACH fn IN ARRAY ARRAY[
+              'public.register_password_owner(text,text,text,text)'::regprocedure,
+              'public.wordpress_identity_action(text,jsonb)'::regprocedure
+            ] LOOP
+              IF NOT has_function_privilege('service_role',fn,'execute')
+                OR has_function_privilege('anon',fn,'execute')
+                OR has_function_privilege('authenticated',fn,'execute')
+              THEN RAISE EXCEPTION 'Unexpected signup privileges for %',fn;
+              END IF;
+            END LOOP;
+          END $grants$;
+          SQL
       - name: Verify provider migration matches tested SQL
         run: cmp scripts/sql/atomic-provider-event.sql supabase/migrations/20261214191841_atomic_provider_suppression.sql
       - name: Audit local database security invariants
@@ -38,6 +56,9 @@ jobs:
           END $$;
           ROLLBACK;
           SQL
+      - name: Check atomic click list saves on disposable Supabase
+        run: |
+          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < scripts/sql/test-save-click-list.sql
       - name: Exercise provider RPC against full migrated schema
         run: |
           docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < scripts/sql/test-atomic-provider-full-schema.sql
@@ -71,12 +92,105 @@ jobs:
       - name: Exercise database rate limiter
         run: |
           docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < scripts/sql/test-database-rate-limiter.sql
+      - name: Check aggregate contact inventory on disposable schema
+        run: |
+          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < scripts/sql/contact-email-inventory.sql
+      - name: Check source counts and isolation
+        run: |
+          docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 < scripts/sql/test-form-link-counts.sql
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Check out the reviewed WordPress fixture
+        uses: actions/checkout@v4
+        with:
+          repository: benrod3000/newsletter
+          ref: 7c9678c381253eaa519f8bf0a3688d5a0d868847
+          path: presale-ui
+          persist-credentials: false
+      - name: Build isolated WordPress fixture
+        run: |
+          mv presale-ui "$RUNNER_TEMP/presale-ui"
+          cd "$RUNNER_TEMP/presale-ui"
+          npm ci
+          VERCEL_ENV=preview npm run build
+          python3 -m venv browser
+          browser/bin/pip install playwright==1.56.0
+      - name: Exercise capture, reporting and scheduled email on local Supabase
+        timeout-minutes: 9
+        run: |
+          npm ci
+          export CHROME_BIN="$(command -v google-chrome)"
+          export RC_WORDPRESS_UI="$RUNNER_TEMP/presale-ui"
+          python3 - <<'PY'
+          import json, os, secrets, subprocess
+          config = json.loads(subprocess.check_output(['supabase','status','-o','json']))
+          env = dict(os.environ, RC_LOCAL_CAPTURE='1', JWT_SECRET=secrets.token_hex(32),
+                     SUPABASE_URL=config['API_URL'], SUPABASE_SERVICE_ROLE_KEY=config['SERVICE_ROLE_KEY'],
+                     SUPABASE_ANON_KEY=config['ANON_KEY'], SUPABASE_JWT_SECRET=config['JWT_SECRET'])
+          subprocess.run(['npm','test','--','src/lib/__tests__/local-capture.test.ts','src/lib/__tests__/local-scheduled-send.test.ts'], env=env, check=True)
+          PY
       - name: Generate local database types
         run: supabase gen types typescript --local > /tmp/database.types.ts
       - uses: actions/upload-artifact@v4
         with:
           name: local-database-types
           path: /tmp/database.types.ts
+      - name: Verify contact erasure rollback and concurrent enqueue
+        timeout-minutes: 3
+        run: python3 scripts/test-contact-erasure.py "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)"
+      - name: Rehearse WordPress.com registration, returning login and MFA on local Supabase
+        timeout-minutes: 3
+        run: |
+          python3 - <<'PY'
+          import json, os, secrets, subprocess
+          config = json.loads(subprocess.check_output(['supabase','status','-o','json']))
+          env = dict(os.environ, RC_WORDPRESS_IDENTITY='1', JWT_SECRET=secrets.token_hex(32),
+                     SUPABASE_URL=config['API_URL'], SUPABASE_SERVICE_ROLE_KEY=config['SERVICE_ROLE_KEY'],
+                     SUPABASE_ANON_KEY=config['ANON_KEY'], SUPABASE_JWT_SECRET=config['JWT_SECRET'])
+          subprocess.run(['npm','test','--','src/lib/__tests__/local-wordpress-registration.test.ts'], env=env, check=True)
+          PY
+      - run: npm install --prefix scripts/wordpress-lab --no-save --ignore-scripts playwright@1.56.1
+      - uses: actions/checkout@v4
+        with:
+          repository: benrod3000/newsletter
+          ref: cea36540a2fe75ef4e0d9d1c5ef605d8e1b58366
+          path: wp-preview-frontend
+          persist-credentials: false
+      - name: Build the pinned Veloce frontend in preview mode
+        working-directory: wp-preview-frontend
+        env:
+          VITE_WORDPRESS_PREVIEW: 'true'
+          VITE_API_URL: https://127.0.0.1:8443
+        run: |
+          npm ci --ignore-scripts
+          npm run build
+          if grep -RFq '/oauth/wordpress/continue' dist/assets --include='*.js'; then
+            echo 'Ordinary build exposed the WordPress preview route'
+            exit 1
+          fi
+          if compgen -G 'dist/assets/WordPressContinue-*.js' > /dev/null; then
+            echo 'Disabled build retained the WordPress continuation bundle'
+            exit 1
+          fi
+          VITE_WORDPRESS_LOGIN_ENABLED=true VITE_API_URL=https://newsletter-core.vercel.app npm run build
+          grep -RFq '/oauth/wordpress/continue' dist/assets --include='*.js'
+          npm run build -- --mode wordpress-preview
+          grep -RFq '/oauth/wordpress/continue' dist/assets --include='*.js'
+      - name: Test signup and dashboard over private HTTPS with disposable Supabase
+        run: |
+          export CHROME_BIN="$(command -v google-chrome)"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=127.0.0.1" -addext "subjectAltName=IP:127.0.0.1" -keyout "$RUNNER_TEMP/key.pem" -out "$RUNNER_TEMP/cert.pem"
+          echo 'import config from "./vitest.config.ts"; export default {...config,test:{...config.test,include:["scripts/wordpress-lab/browser.test.mjs"]}};' > wordpress-browser.config.mjs
+          python3 - <<'PY'
+          import json, os, secrets, subprocess
+          config = json.loads(subprocess.check_output(['supabase','status','-o','json']))
+          env = dict(os.environ, JWT_SECRET=secrets.token_hex(32),
+                     SUPABASE_URL=config['API_URL'], SUPABASE_SERVICE_ROLE_KEY=config['SERVICE_ROLE_KEY'],
+                     SUPABASE_ANON_KEY=config['ANON_KEY'], SUPABASE_JWT_SECRET=config['JWT_SECRET'])
+          subprocess.run(['./node_modules/.bin/vitest','run','--config','wordpress-browser.config.mjs'],env=env,check=True)
+          PY
       - name: Stop disposable project
         if: always()
         run: supabase stop --no-backup

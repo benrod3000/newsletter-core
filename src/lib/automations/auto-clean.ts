@@ -138,7 +138,7 @@ async function cleanWorkspace(
   const candidates = await fetchAllRows((afterId, pageSize) => {
     let q = supabase
       .from("subscribers")
-      .select("id, email, created_at")
+      .select("id, created_at")
       .eq("workspace_id", workspaceId)
       .eq("health_score", "cold")
       // Never delete a suppressed row. Those rows exist *in order* to be kept:
@@ -189,7 +189,7 @@ async function cleanWorkspace(
     toDelete.map((sub) => ({
       workspace_id: workspaceId,
       subscriber_id: sub.id,
-      subscriber_email: sub.email,
+      subscriber_email: null,
       action: "auto_clean_delete",
       admin_username: "system:auto-clean",
       admin_role: "system",

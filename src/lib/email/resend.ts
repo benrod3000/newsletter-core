@@ -14,6 +14,16 @@ export class ResendTransport implements EmailTransport {
 
   async send(params: SendParams): Promise<SendResult> {
     try {
+      let headers = params.headers;
+      if (params.listUnsubscribe) {
+        // Recipient-specific headers must win even if a custom key uses different casing.
+        headers = Object.fromEntries(
+          Object.entries(headers ?? {}).filter(([key]) => !/^list-unsubscribe(-post)?$/i.test(key))
+        );
+        headers["List-Unsubscribe"] = `<${params.listUnsubscribe}>`;
+        headers["List-Unsubscribe-Post"] = "List-Unsubscribe=One-Click";
+      }
+
       const result = await this.client.emails.send({
         from: params.fromName ? `${params.fromName} <${params.from}>` : params.from,
         to: [params.to],
@@ -21,17 +31,22 @@ export class ResendTransport implements EmailTransport {
         html: params.html || undefined,
         text: params.text,
         replyTo: params.replyTo,
-        headers: params.headers,
+        headers,
       } as any, params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : undefined);
 
       if (result.error) {
+        // The SDK returns application_error on network failure or unreadable
+        // responses. Only keyed sends can retry without switching providers.
+        const status = result.error.statusCode;
+        const uncertain = Boolean(params.idempotencyKey) && result.error.name === "application_error"
+          && (!status || status === 408 || status >= 500);
         return {
           success: false,
           statusCode: result.error.statusCode || 0,
           error: {
-            code: RETRYABLE_CODES.has(result.error.name) ? "RATE_LIMITED" : "PROVIDER_ERROR",
+            code: uncertain ? "NETWORK_ERROR" : RETRYABLE_CODES.has(result.error.name) ? "RATE_LIMITED" : "PROVIDER_ERROR",
             message: result.error.message,
-            retryable: RETRYABLE_CODES.has(result.error.name),
+            retryable: uncertain || RETRYABLE_CODES.has(result.error.name),
           },
         };
       }

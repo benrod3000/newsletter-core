@@ -4,6 +4,7 @@ import { withWorkspace } from "@/lib/with-workspace";
 import { isUuid } from "@/lib/route-params";
 import { logError } from "@/lib/logger";
 import { getSupabaseClient } from "@/lib/supabase";
+import { SUBJECT_FIELDS, EVENT_FIELDS, NOTE_FIELDS, SUBMISSION_FIELDS, exportedNetworkGeography, EXPORT_NOTICE } from "@/lib/privacy-export";
 
 export const GET = withWorkspace<{ workspaceId: string; subscriberId: string }>(
   async ({ ctx, db, params }) => {
@@ -19,7 +20,7 @@ export const GET = withWorkspace<{ workspaceId: string; subscriberId: string }>(
     // safety depended entirely on the ordering of a later branch.
     const { data: subscriber, error: subError } = await db
       .from("subscribers")
-      .select("*")
+      .select(SUBJECT_FIELDS)
       .eq("id", subscriberId)
       .eq("workspace_id", ctx.workspaceId)
       .maybeSingle();
@@ -40,7 +41,7 @@ export const GET = withWorkspace<{ workspaceId: string; subscriberId: string }>(
     try {
       const [events, tags, notes, memberships, submissions] = await Promise.all([
         fetchAllRows((after, size) => {
-          let q = db.from("campaign_events").select("*").eq("workspace_id", ctx.workspaceId).eq("subscriber_id", subscriberId).order("id").limit(size);
+          let q = db.from("campaign_events").select(EVENT_FIELDS).eq("workspace_id", ctx.workspaceId).eq("subscriber_id", subscriberId).order("id").limit(size);
           if (after !== null) q = q.gt("id", String(after));
           return q;
         }, { hardCap: 10000 }),
@@ -50,7 +51,7 @@ export const GET = withWorkspace<{ workspaceId: string; subscriberId: string }>(
           return q;
         }, { hardCap: 10000 }),
         fetchAllRows((after, size) => {
-          let q = db.from("subscriber_notes").select("*").eq("workspace_id", ctx.workspaceId).eq("subscriber_id", subscriberId).order("id").limit(size);
+          let q = db.from("subscriber_notes").select(NOTE_FIELDS).eq("workspace_id", ctx.workspaceId).eq("subscriber_id", subscriberId).order("id").limit(size);
           if (after !== null) q = q.gt("id", String(after));
           return q;
         }, { hardCap: 10000 }),
@@ -62,7 +63,7 @@ export const GET = withWorkspace<{ workspaceId: string; subscriberId: string }>(
         // Raw submission data is restricted to the owner-authorized export.
         // Service-role read must retain both explicit workspace and contact filters.
         fetchAllRows((after, size) => {
-          let q = getSupabaseClient().from("widget_submissions").select("*").eq("workspace_id", ctx.workspaceId).eq("subscriber_id", subscriberId).order("id").limit(size);
+          let q = getSupabaseClient().from("widget_submissions").select(SUBMISSION_FIELDS).eq("workspace_id", ctx.workspaceId).eq("subscriber_id", subscriberId).order("id").limit(size);
           if (after !== null) q = q.gt("id", String(after));
           return q;
         }, { hardCap: 10000 }),
@@ -73,7 +74,8 @@ export const GET = withWorkspace<{ workspaceId: string; subscriberId: string }>(
         campaigns: events.sort((a, b) => a.occurred_at.localeCompare(b.occurred_at)),
         tags: tags.map(({ tag, created_at }) => ({ tag, created_at })),
         notes,
-        capture_form_submissions: submissions,
+        capture_form_submissions: submissions.map(({ ip_context, ...row }) => ({ ...row, ip_context: exportedNetworkGeography(ip_context) })),
+        export_scope: { ...EXPORT_NOTICE, linked_records_only: true },
         list_memberships: memberships.map(({ list_id }) => ({ list_id })),
         potentially_truncated: [],
       };

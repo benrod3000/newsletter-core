@@ -139,7 +139,8 @@ describe("sendLeadMagnetEmail", () => {
     const [params] = sendEmail.mock.calls[0];
     expect(params.html).toContain(`/unsubscribe?token=${base.unsubscribeToken}`);
     expect(params.text).toContain(`/unsubscribe?token=${base.unsubscribeToken}`);
-    expect(params.listUnsubscribe).toContain(base.unsubscribeToken);
+    expect(params.listUnsubscribe).toBe(`${base.baseUrl}/api/unsubscribe?token=${base.unsubscribeToken}`);
+    expect(params.html).toContain(`href="${base.baseUrl}/unsubscribe?token=${base.unsubscribeToken}"`);
   });
 
   it("still sends when there is no unsubscribe token, without a broken link", async () => {

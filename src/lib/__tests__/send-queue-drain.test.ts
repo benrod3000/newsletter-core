@@ -7,11 +7,14 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
  */
 
 const rpc = vi.fn();
+const failureIds = vi.fn();
 let reserved = false;
 let consent = true;
+let tracking = true;
+let stillMember = true;
 const updates: Array<Record<string, unknown>> = [];
 
-function makeQueryBuilder() {
+function makeQueryBuilder(table: string) {
   let fence = false;
   const builder: Record<string, unknown> = {};
   builder.update = (values: Record<string, unknown>) => {
@@ -21,10 +24,16 @@ function makeQueryBuilder() {
   };
   builder.eq = () => builder;
   builder.is = () => builder;
+  builder.not = () => builder;
+  builder.in = (field: string, ids: string[]) => {
+    failureIds(field, ids);
+    return builder;
+  };
   builder.select = () => builder;
   builder.maybeSingle = async () => {
     if (fence) { if (reserved) return { data: null, error: null }; reserved = true; return { data: { subscriber_id: 'a' }, error: null }; }
-    return { data: { suppressed: false, consent_email_marketing: consent, email: 'a@example.com' }, error: null };
+    if (table === "subscriber_list_memberships") return { data: stillMember ? { subscriber_id: "a" } : null, error: null };
+    return { data: { confirmed: true, consent_analytics_tracking: tracking, suppressed: false, consent_email_marketing: consent, email: 'a@example.com' }, error: null };
   };
   builder.then = (resolve: (v: unknown) => void) => resolve({ data: null, error: null });
   return builder;
@@ -32,7 +41,7 @@ function makeQueryBuilder() {
 
 vi.mock("@/lib/supabase", () => ({
   getSupabaseClient: () => ({
-    from: () => makeQueryBuilder(),
+    from: (table: string) => makeQueryBuilder(table),
     rpc: (name: string, args: Record<string, unknown>) => rpc(name, args),
   }),
 }));
@@ -75,6 +84,8 @@ beforeEach(() => {
   updates.length = 0;
   reserved = false;
   consent = true;
+  tracking = true;
+  stillMember = true;
 });
 
 describe("drainCampaignJob", () => {
@@ -185,6 +196,86 @@ describe("delivery fencing", () => {
       const { dispatchEmail } = await import("../email/dispatcher");
       await drainCampaignJob(baseParams());
       expect(dispatchEmail).not.toHaveBeenCalled();
+      if (scenario === "revoked consent") {
+        expect(failureIds).toHaveBeenCalledWith("subscriber_id", ["a"]);
+        expect(updates).toContainEqual(expect.objectContaining({ status: "failed", claimed_at: null }));
+      } else expect(failureIds).not.toHaveBeenCalled();
     });
   }
+});
+
+describe("provider uncertainty after a queued email is claimed", () => {
+  for (const scenario of ["withdrawn", "rejected retry", "accepted retry", "no provider idempotency", "initial rejection"] as const) {
+    it(scenario, async () => {
+      const { drainCampaignJob } = await import("../send-queue");
+      const { dispatchEmail } = await import("../email/dispatcher");
+      const send = vi.mocked(dispatchEmail);
+      const provider = scenario === "no provider idempotency" ? "sendgrid" : "resend";
+      const rejected = scenario === "initial rejection";
+      const accepted = scenario === "accepted retry";
+      let first = true;
+      rpc.mockImplementation(async (name: string) => {
+        if (name === "claim_campaign_recipients" && first) {
+          first = false;
+          return { data: [recipient("a")], error: null };
+        }
+        if (name === "campaign_job_progress") return {
+          data: [{ pending: accepted || rejected ? 0 : 1, sent: accepted ? 1 : 0, failed: rejected ? 1 : 0 }], error: null,
+        };
+        return { data: [], error: null };
+      });
+      send.mockImplementationOnce(async () => {
+        if (scenario === "withdrawn") consent = false;
+        return { success: false, provider, fallbackUsed: false,
+          error: { code: rejected ? "REJECTED" : "TIMEOUT", message: "Dispatch error", retryable: !rejected } };
+      });
+      if (scenario === "rejected retry") send.mockResolvedValueOnce({
+        success: false, provider, fallbackUsed: false,
+        error: { code: "REJECTED", message: "Rejected", retryable: false },
+      });
+      if (accepted) send.mockResolvedValueOnce({ success: true, provider, fallbackUsed: false });
+
+      const result = await drainCampaignJob(baseParams({
+        dispatchConfig: { provider, credentials: {}, sandbox: false },
+      }));
+      expect(send).toHaveBeenCalledTimes(accepted || scenario === "rejected retry" ? 2 : 1);
+      for (const [params] of send.mock.calls) {
+        expect(params.idempotencyKey).toBe("campaign/job_1/a");
+      }
+      expect(rpc).toHaveBeenCalledWith("complete_campaign_recipients",
+        expect.objectContaining({ p_sent: accepted ? ["a"] : [], p_failed: [] }));
+      if (rejected) expect(failureIds).toHaveBeenCalledWith("subscriber_id", ["a"]);
+      else expect(failureIds).not.toHaveBeenCalled();
+      expect(result.remaining).toBe(accepted || rejected ? 0 : 1);
+    });
+  }
+});
+
+describe("consent after click-list enqueue", () => {
+  it.each(["withdrawn", "removed", "lost on retry", "ordinary"] as const)("checks %s", async scenario => {
+    const { drainCampaignJob } = await import("../send-queue");
+    const { dispatchEmail } = await import("../email/dispatcher");
+    const send = vi.mocked(dispatchEmail);
+    tracking = scenario !== "withdrawn" && scenario !== "ordinary";
+    stillMember = scenario !== "removed";
+    let first = true;
+    rpc.mockImplementation(async name => {
+      if (name === "claim_campaign_recipients" && first) {
+        first = false;
+        return { data: [recipient("a")], error: null };
+      }
+      if (name === "campaign_job_progress") return {data:[{pending:0,sent:0,failed:0}],error:null};
+      return {data:[],error:null};
+    });
+    if (scenario === "lost on retry") send.mockImplementationOnce(async () => {
+      tracking = false;
+      return {success:false,provider:"resend",fallbackUsed:false,error:{code:"TIMEOUT",message:"unknown",retryable:true}};
+    });
+    await drainCampaignJob(baseParams({
+      clickListId: scenario === "ordinary" ? null : "reviewed",
+      dispatchConfig:{provider:"resend",credentials:{},sandbox:false},
+    }));
+    expect(send).toHaveBeenCalledTimes(["ordinary","lost on retry"].includes(scenario) ? 1 : 0);
+    if (scenario === "lost on retry") expect(failureIds).not.toHaveBeenCalled();
+  });
 });

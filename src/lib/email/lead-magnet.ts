@@ -269,7 +269,7 @@ export async function sendLeadMagnetEmail({
 </body>
 </html>`,
         text: `${bodyText}\n\nYou received this because you requested it${sender ? ` from ${sender}` : ""}.${unsubscribeText}`,
-        ...(unsubscribeUrl ? { listUnsubscribe: `<${unsubscribeUrl}>` } : {}),
+        ...(unsubscribeToken ? { listUnsubscribe: `${baseUrl}/api/unsubscribe?token=${unsubscribeToken}` } : {}),
       },
       resolved.config
     );
