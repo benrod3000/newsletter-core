@@ -139,7 +139,9 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([
       .eq("job_id", job.id).eq("subscriber_id", uncertain).throwOnError();
     const recovery = await recover(cron());
     expect(recovery.status).toBe(200);
-    expect(JSON.stringify(await recovery.json())).toContain(job.id);
+    const snapshot = await recovery.json();
+    expect(snapshot.data.pendingReview).toBeGreaterThanOrEqual(1);
+    expect(JSON.stringify(snapshot)).toContain(job.id);
     expect(send).toHaveBeenCalledTimes(expectedCalls.length);
     const { data: rows } = await db.from("campaign_job_recipients").select("subscriber_id,status")
       .eq("job_id", job.id).throwOnError();

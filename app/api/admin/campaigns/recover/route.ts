@@ -40,6 +40,7 @@ export async function GET(req: NextRequest) {
   try {
     const staleTime = new Date(Date.now() - STALE_AFTER_MS).toISOString();
 
+    const pendingReview = await countPendingReview(supabase, staleTime);
     const { data: jobs, error: jobsError } = await supabase
       .from("campaign_jobs")
       .select("id, campaign_id, workspace_id, started_at, total, sent_so_far, channel, delivery_attempt_id, delivery_snapshot")
@@ -54,7 +55,7 @@ export async function GET(req: NextRequest) {
     }
     await reconcileStaleCampaigns(supabase, staleTime);
     if (!jobs?.length) {
-      return apiSuccess({ recovered: 0, message: "No unfinished jobs" });
+      return apiSuccess({ recovered: 0, pendingReview, message: "No unfinished jobs" });
     }
 
     const results: Array<{ jobId: string; sent: number; remaining: number }> = [];
@@ -195,6 +196,7 @@ export async function GET(req: NextRequest) {
     }
 
     return apiSuccess({
+      pendingReview,
       recovered: results.length,
       jobs: results,
       message: `Processed ${results.length} unfinished job(s)`,
@@ -241,4 +243,26 @@ async function reconcileStaleCampaigns(supabase: ReturnType<typeof getSupabaseCl
       .eq("delivery_attempt_id", campaign.delivery_attempt_id!);
     if (updateError) logError(updateError, { scope: "recover.reconcileCampaign" });
   }
+}
+
+// Snapshot before recovery, independent of job status and the five-job drain limit.
+// Only count started dispatches. Normal queued recipients have no start time.
+async function countPendingReview(db: ReturnType<typeof getSupabaseClient>, cutoff: string) {
+  const scope = "recover.deliveryReview";
+  try {
+    const { count, error } = await db.from("campaign_job_recipients")
+      .select("*", { head: true, count: "exact" })
+      .eq("status", "pending").lt("dispatch_started_at", cutoff)
+      .abortSignal(AbortSignal.timeout(3000));
+    if (!error && typeof count === "number" && Number.isSafeInteger(count) && count >= 0) {
+      if (count > 0) {
+        logError(new Error("Stale dispatches require provider review"), { scope, count });
+      }
+      return count;
+    }
+  } catch {
+    // Keep database details out of the incident and continue normal recovery.
+  }
+  logError(new Error("Delivery review count unavailable"), { scope });
+  return null;
 }

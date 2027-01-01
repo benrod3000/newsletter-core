@@ -2,6 +2,10 @@
 
 The public product changelog lives in the frontend at `src/data/changelog.js` and is published at [Veloce Changelog](https://newsletter.brod3000.com/docs/changelog). This file records backend release changes and operational caveats. Entries describe verified work rather than future plans.
 
+## January 1, 2027
+
+- Count stale pending dispatches across all jobs before daily recovery. Report a positive count or a failed check through the existing error logger. See [delivery review](docs/delivery-review.md). No change to retry policy, schedule or schema.
+
 ## December 31, 2026
 
 - Keep rejected field values and database messages out of workspace and admin CSV diagnostics. Admin batch failures report confirmed inserts instead of an inferred file row. Import permissions and conflict handling stay unchanged.
