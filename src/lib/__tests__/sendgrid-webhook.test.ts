@@ -9,7 +9,8 @@ const event = { email: "test@example.com", event: "bounce", timestamp: 179608320
 function request(events: unknown, secret = "test-secret") {
   return new Request("https://example.com/webhook", { method:"POST", headers:{"x-webhook-secret":secret}, body:JSON.stringify(events) }) as NextRequest;
 }
-function setup(subscriber: unknown = {id:"s1",workspace_id:"w1"}, writeError = false) {
+const contact = { id: "s1", workspace_id: "w1", created_at: new Date(event.timestamp * 1000).toISOString() };
+function setup(subscriber: unknown = contact, writeError = false) {
   const campaign = { select:vi.fn().mockReturnThis(), eq:vi.fn().mockReturnThis(), maybeSingle:vi.fn().mockResolvedValue({data:{workspace_id:"w1"},error:null}) };
   const read = {select:vi.fn().mockReturnThis(),eq:vi.fn().mockReturnThis(),maybeSingle:vi.fn().mockResolvedValue({data:subscriber,error:null})};
   const write = {eq:vi.fn().mockReturnThis(),then(resolve: (v: unknown)=>unknown) { return Promise.resolve(resolve({error:writeError?{message:"failed"}:null})); }};
@@ -61,6 +62,36 @@ describe("SendGrid webhook route", () => {
 });
 
 describe("atomic provider event processing", () => {
+  it.each(["unsubscribe", "spamreport", "bounce"])("skips a pre-signup %s on every replay", async kind => {
+    vi.stubEnv("SENDGRID_ATOMIC_EVENTS", "true");
+    const { rpc, update, upsert } = setup(contact);
+    const old = { ...event, event: kind, subscriber_id: undefined, timestamp: event.timestamp - 1 };
+    const result = await POST(request([old, old]));
+    expect(await result.json()).toMatchObject({ processed: 0, skipped: 2 });
+    expect(rpc).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+    expect(upsert).not.toHaveBeenCalled();
+  });
+  it("does not round a later signup down to the event time", async () => {
+    vi.stubEnv("SENDGRID_ATOMIC_EVENTS", "true");
+    const { rpc } = setup({ ...contact, created_at: contact.created_at.replace(".000Z", ".000001+00:00") });
+    const result = await POST(request([{ ...event, subscriber_id: undefined }]));
+    expect(await result.json()).toMatchObject({ processed: 0, skipped: 1 });
+    expect(rpc).not.toHaveBeenCalled();
+  });
+  it("keeps legacy suppression without writing pre-signup campaign history", async () => {
+    const { update, upsert } = setup();
+    const old = { ...event, subscriber_id: undefined, timestamp: event.timestamp - 1 };
+    expect((await POST(request([old]))).status).toBe(200);
+    expect(update).toHaveBeenCalledOnce();
+    expect(upsert).not.toHaveBeenCalled();
+  });
+  it("requests a retry if the contact creation time cannot be read", async () => {
+    vi.stubEnv("SENDGRID_ATOMIC_EVENTS", "true");
+    const { rpc } = setup({ ...contact, created_at: null });
+    expect((await POST(request([event]))).status).toBe(503);
+    expect(rpc).not.toHaveBeenCalled();
+  });
   it("uses one RPC and never performs the legacy writes", async () => {
     const {rpc,update,upsert}=setup();
     vi.stubEnv("SENDGRID_ATOMIC_EVENTS","true");

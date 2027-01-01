@@ -1,33 +1,22 @@
-# Atomic provider event processing — implementation contract
+# SendGrid notifications and contact history
 
-Status: proposed, not deployed. The current SendGrid route validates tenant identity, stores deterministic event IDs and reports write failures, but its two writes are not a transaction.
+A signed envelope can arrive today with an unsubscribe from Monday. Verify the envelope using the request time. Use Monday’s event time to decide which contact could have made that choice.
 
-## Proposed service-role-only RPC
+## Current path
 
-Use a SECURITY INVOKER function, explicit schema qualification and a fixed search_path. Revoke execution from PUBLIC, anon and authenticated; grant only service_role. No direct API permissions for a receipt table. If a receipt table is introduced, enable RLS and restrict grants.
+The [handler](../app/api/webhooks/sendgrid/route.ts) requires webhook authentication. A public key takes precedence over a shared secret. Without either, it stops before processing any events. A verified event needs a campaign or contact ID. An address alone cannot identify a workspace. An explicit old ID cannot fall back to an address match.
 
-Inputs: verified provider identity, stable provider-event key, workspace UUID, optional campaign UUID, subscriber UUID, normalized address, event kind and occurrence time. Do not persist full webhook payloads or credentials.
+With `SENDGRID_ATOMIC_EVENTS=true`, the handler skips events that predate the matched contact. A retry repeats the same check without creating a receipt. For other events it invokes [process_provider_suppression](../supabase/migrations/20261214191841_atomic_provider_suppression.sql). The function locks the matching contact and writes a campaign event as the receipt, including when no campaign was supplied.
 
-Within a single database transaction:
-1. Validate event kind, workspace and optional campaign association. Lock the subscriber row matching workspace, ID and email. Reject missing or inconsistent identity; never fall back to email-only.
-2. Insert an event receipt with a unique provider/workspace/event key, using ON CONFLICT DO NOTHING RETURNING. A duplicate returns a distinct duplicate result without modifying consent. Campaignless events require receipts too.
-3. Check the event occurrence against the subscriber's current consent epoch. Do not revoke a newer explicit opt-in based on an older event; preserve the receipt for reporting. Existing complaint/bounce suppression must not be cleared. An unsubscribe must explicitly revoke email marketing consent, even when the subscriber is already suppressed.
-4. For a new applicable event, update suppression and record the attributable campaign event atomically. Any constraint or update failure rolls back the receipt and all writes. Return applied, stale, duplicate or unattributable; unexpected database errors return retryable HTTP 503.
-5. Coordinate receipt retention and GDPR erasure. A receipt retained to prevent replay should avoid raw addresses and payload metadata, and retention requires an explicit privacy policy.
+- A duplicate receipt leaves consent unchanged.
+- An event older than a later opt-in on the same contact can still leave a receipt. It cannot reverse that newer opt-in.
+- A current unsubscribe revokes marketing consent, even if the person was already suppressed. Existing complaint or bounce suppression stays in place.
+- A failed transaction rolls back the receipt and suppression together. The handler returns HTTP 503 so the provider can retry.
 
-## Acceptance tests in a disposable PostgreSQL environment
+The legacy path uses separate writes. It omits campaign history for events older than the contact but keeps its existing suppression behavior. Do not assume it has the atomic path’s retry or consent guarantees.
 
-- Concurrent identical events create one receipt and one event and apply suppression once.
-- Replay following a newer opt-in does not re-suppress.
-- A first-delivered stale unsubscribe does not overwrite newer consent.
-- Injected event insert failure rolls back suppression and receipt; retry succeeds.
-- Conflicting campaign, subscriber, workspace or email changes nothing.
-- Unsubscribe revokes email marketing consent even on an already suppressed subscriber.
-- Campaignless events have durable replay protection.
-- anon and authenticated cannot execute the function or access receipts.
-- Existing complaint and bounce suppression is preserved.
-- Consent revocation and concurrent dispatch share the appropriate lock/revalidation contract.
+## Evidence and release limits
 
-## Release gates
+The [signed fixture](../src/lib/__tests__/local-late-webhook.test.ts) uses temporary keys and a disposable database. The [database tests](../scripts/sql/test-atomic-provider-full-schema.sql) check duplicates, consent changes and campaignless events. Neither proves that a live provider is connected.
 
-Generate migration using the repository's migration workflow; reconcile migration ordering with 084/085 and the outstanding privacy changes. Regenerate database types against the disposable schema. Run the full-schema security invariants and concurrency tests before switching the route to the RPC. Deploy schema before API, never the reverse. Validate signed retry timing with provider fixtures before enabling signed mode. Production writes and environment changes are excluded from this draft.
+Keep [erasure under review](contact-erasure-readiness.md). Receipts can contain an address. Direct calls to the database function bypass the handler’s time check. Review retained copies and verify actual provider retry timing before relying on this for live requests.

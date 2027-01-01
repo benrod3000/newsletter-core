@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## January 1, 2027
 
+- Keep SendGrid events that predate a contact out of that contact's campaign history. The atomic handler skips those events before recording a receipt. Legacy suppression is unchanged. [Test scope and limitations](docs/contact-erasure-readiness.md) cover the direct database path. No production webhook configuration or erasure change.
+
 - Count stale pending dispatches across all jobs before daily recovery. Report a positive count or a failed check through the existing error logger. See [delivery review](docs/delivery-review.md). No change to retry policy, schedule or schema.
 
 ## December 31, 2026
