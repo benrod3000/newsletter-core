@@ -97,7 +97,7 @@ export async function POST(req: NextRequest) {
     const cols = lines[i];
     const email = cols[emailIdx]?.toLowerCase().trim();
     if (!email || !isValidEmail(email)) {
-      skipped.push(`Row ${i + 1}: invalid email "${cols[emailIdx] ?? ""}"`);
+      skipped.push(`Row ${i + 1}: invalid or missing email`);
       continue;
     }
 
@@ -125,7 +125,7 @@ export async function POST(req: NextRequest) {
         row.phone_number = normalized;
       } else {
         warnings.push(
-          `Row ${i + 1}: imported without phone number, could not read "${String(row.phone_number)}"`
+          `Row ${i + 1}: ignored phone number (check the country and number)`
         );
         delete row.phone_number;
       }
@@ -158,7 +158,11 @@ export async function POST(req: NextRequest) {
       .upsert(batch as TablesInsert<"subscribers">[], { onConflict: "workspace_id,email", ignoreDuplicates: true })
       .select("id");
     if (error) {
-      return NextResponse.json({ error: `Import failed at row ${i + 1}: ${error.message}` }, { status: 500 });
+      // A batch offset is not a CSV row after filtering. Only report confirmed writes.
+      return NextResponse.json({
+        error: `Import stopped. New contacts confirmed before this batch: ${processed}. Check your list before retrying.`,
+        processed,
+      }, { status: 500 });
     }
     processed += data?.length ?? 0;
   }

@@ -69,3 +69,25 @@ it("stops before writing when existing contacts cannot be checked", async () => 
   expect(res.status).toBe(503);
   expect(upsert).not.toHaveBeenCalled();
 });
+
+it("keeps rejected email and phone fields out of diagnostic text", async () => {
+  select.mockResolvedValueOnce({ data: [{ id: "new" }], error: null });
+  const res = await POST(request("email,phone_number\nprivate-address,\nfan@example.com,private-number"));
+  expect(res.status).toBe(200);
+  const body = await res.json();
+  expect(body.skippedDetails).toEqual(["Row 2: invalid or missing email"]);
+  expect(body.warningDetails).toEqual(["Row 3: ignored phone number (check the country and number)"]);
+  expect(JSON.stringify(body)).not.toContain("private-");
+});
+
+it("reports confirmed inserts, not the batch offset or database error", async () => {
+  const lines = Array.from({ length: 101 }, (_, i) => `person${i}@example.com`);
+  select.mockResolvedValueOnce({ data: [{ id: "new" }], error: null })
+    .mockResolvedValueOnce({ data: null, error: { message: "private database detail" } });
+  const res = await POST(request(["email", ...lines].join("\n")));
+  expect(res.status).toBe(500);
+  expect(await res.json()).toEqual({
+    error: "Import stopped. New contacts confirmed before this batch: 1. Check your list before retrying.",
+    processed: 1,
+  });
+});

@@ -131,10 +131,12 @@ describe("workspace subscriber CSV import", () => {
     const lines = Array.from({ length: 501 }, (_, i) => `person${i}@example.com`);
     select
       .mockResolvedValueOnce({ data: Array.from({ length: 500 }, (_, i) => ({ id: String(i) })), error: null })
-      .mockResolvedValueOnce({ data: null, error: { message: "batch rejected" } });
+      .mockResolvedValueOnce({ data: null, error: { message: "database detail person500@example.com" } });
     const res = await invoke(request(["email", ...lines].join("\n")));
     expect(res.status).toBe(500);
-    expect(await res.json()).toMatchObject({ processed: 500 });
+    expect(await res.json()).toEqual({
+      error: "Import stopped. Check your list before retrying.", processed: 500, existing: 0,
+    });
     expect(upsert).toHaveBeenCalledTimes(2);
   });
 });
@@ -152,4 +154,16 @@ it("stops before writing when existing contacts cannot be checked", async () => 
   const res = await invoke(request("email\nfan@example.com"));
   expect(res.status).toBe(503);
   expect(upsert).not.toHaveBeenCalled();
+});
+
+it("identifies the row and field without copying rejected values", async () => {
+  const res = await invoke(request("email,date_of_birth,latitude,longitude\nfan@example.com,private-date,private-lat,private-lon"));
+  expect(res.status).toBe(200);
+  const body = await res.json();
+  expect(body.skippedDetails).toEqual(expect.arrayContaining([
+    "Row 2: ignored date_of_birth (expected YYYY-MM-DD)",
+    "Row 2: ignored latitude (expected a number)",
+    "Row 2: ignored longitude (expected a number)",
+  ]));
+  expect(JSON.stringify(body)).not.toContain("private-");
 });
