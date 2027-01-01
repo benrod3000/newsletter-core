@@ -174,7 +174,8 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([
     const nextJob = randomUUID();
     await db.from("campaign_jobs").insert({id:nextJob,workspace_id:ws,total:0}).throwOnError();
     const {data:queued} = await db.rpc("enqueue_campaign_recipients",
-      {p_job_id:nextJob,p_workspace:ws,p_audience:"confirmed"}).throwOnError();
+      {p_job_id:nextJob,p_workspace:ws,p_audience:"confirmed",
+        ...(scenario === "click list" ? { p_list_id: clickList } : {})}).throwOnError();
     expect(queued).toBe(remaining.length);
     const {data:next} = await db.from("campaign_job_recipients").select("subscriber_id")
       .eq("job_id",nextJob).throwOnError();
@@ -187,4 +188,76 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1").each([
   } finally {
     vi.unstubAllEnvs();
   }
+}, 30000);
+
+test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("a manual broadcast stays on its one-member list before and after one-click unsubscribe", async () => {
+  expect(process.env.GITHUB_ACTIONS).toBe("true");
+  expect(process.env.SUPABASE_URL).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
+  const db = getSupabaseClient();
+  const org = randomUUID(), ws = randomUUID(), user = randomUUID(), list = randomUUID();
+  const member = randomUUID(), outside = randomUUID(), owner = "owner@example.invalid";
+  const audience = "list:" + list;
+  await db.from("organizations").insert({ id: org, name: "List isolation" }).throwOnError();
+  await db.from("clients").insert({ id: ws, org_id: org, name: "Local", slug: ws,
+    email_provider: "resend", sandbox_mode: true }).throwOnError();
+  await db.from("workspace_users").insert({ id: user, workspace_id: ws, email: owner,
+    password_hash: "disabled", role: "owner", is_active: true }).throwOnError();
+  await db.from("subscribers").insert([member, outside].map(id => ({
+    id, email: id + "@example.invalid", workspace_id: ws, confirmed: true,
+    consent_email_marketing: true, suppressed: false, consented_at: new Date().toISOString(),
+  }))).throwOnError();
+  await db.from("subscriber_lists").insert({id:list, workspace_id:ws, name:"One member"}).throwOnError();
+  await db.from("subscriber_list_memberships").insert({
+    workspace_id:ws, list_id:list, subscriber_id:member,
+  }).throwOnError();
+
+  const send = vi.mocked(dispatchEmail);
+  send.mockReset();
+  send.mockResolvedValue({provider:"resend", fallbackUsed:false, success:true});
+  const { issueReviewReceipt } = await import("../broadcast-review");
+  const { POST: deliver } = await import("../../../app/api/clients/[workspaceId]/campaigns/[id]/send/route");
+  const { GET: estimate } = await import("../../../app/api/clients/[workspaceId]/campaigns/[id]/audience-estimate/route");
+  const headers = { Authorization:"Bearer " + createClientJWT(ws,user,owner,"owner"),
+    "Content-Type":"application/json", host:"newsletter.example.invalid" };
+  async function broadcast(expected: number) {
+    const id = randomUUID();
+    const {data: draft} = await db.from("campaigns").insert({id, workspace_id:ws, subject:"List check",
+      editor_html:"<p>List check</p>", channel:"email", status:"draft", audience})
+      .select("updated_at").single().throwOnError();
+    const params = {params:Promise.resolve({workspaceId:ws,id})};
+    const preview = await estimate(new NextRequest("http://localhost/audience-estimate",{headers}),params);
+    expect(await preview.json()).toMatchObject({count:expected, audience});
+    // Sandbox prevents a real preview. Issue a receipt only for this local draft revision.
+    const receipt = issueReviewReceipt({workspaceId:ws,campaignId:id,userId:user,revision:draft.updated_at});
+    const submit = () => deliver(new NextRequest("http://localhost/send", {
+      method:"POST", headers, body:JSON.stringify({review_receipt:receipt}),
+    }),params);
+    const result = await submit();
+    expect(result.status).toBe(200);
+    const report = await result.json();
+    expect(report).toMatchObject({queued:expected,sentCount:expected,failedCount:0,remaining:0});
+    const {data: rows} = await db.from("campaign_job_recipients").select("subscriber_id")
+      .eq("job_id",report.jobId).throwOnError();
+    expect(rows.map(row => row.subscriber_id)).toEqual(expected ? [member] : []);
+    if (expected) expect((await submit()).status).toBe(409);
+  }
+
+  await broadcast(1);
+  expect(send).toHaveBeenCalledTimes(1);
+  const [message, config] = send.mock.calls[0];
+  expect(config).toMatchObject({provider:"resend", sandbox:true});
+  expect(message.subscriberId).toBe(member);
+  const link = new URL(message.listUnsubscribe ?? "");
+  expect(link.pathname).toBe("/api/unsubscribe");
+  const { POST: unsubscribe } = await import("../../../app/api/unsubscribe/route");
+  const response = await unsubscribe(new NextRequest(link, {
+    method:"POST", headers:{"Content-Type":"application/x-www-form-urlencoded"},
+    body:"List-Unsubscribe=One-Click",
+  }));
+  expect(response.status).toBe(200);
+  await broadcast(0);
+  expect(send).toHaveBeenCalledTimes(1);
+  const {data: eligible} = await db.from("subscribers").select("id").eq("workspace_id",ws)
+    .eq("confirmed",true).eq("consent_email_marketing",true).eq("suppressed",false).throwOnError();
+  expect(eligible).toEqual([{id:outside}]);
 }, 30000);
