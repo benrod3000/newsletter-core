@@ -21,6 +21,7 @@ interface SendGridEvent {
 interface ResolvedSubscriber {
   id: string;
   workspace_id: string;
+  created_at: string;
 }
 
 /** Explicit identifiers must agree; never fall back across workspaces. */
@@ -39,7 +40,7 @@ async function resolveSubscriber(
   }
   // Address-only events have no trusted tenant context.
   if (!workspaceId && !event.subscriber_id) return null;
-  let query = supabase.from("subscribers").select("id, workspace_id").eq("email", email);
+  let query = supabase.from("subscribers").select("id, workspace_id, created_at").eq("email", email);
   if (workspaceId) query = query.eq("workspace_id", workspaceId);
   if (event.subscriber_id) query = query.eq("id", event.subscriber_id);
   const { data, error } = await query.maybeSingle<ResolvedSubscriber>();
@@ -97,7 +98,13 @@ export async function POST(req: NextRequest) {
       }
       const occurredAt = new Date(timestamp).toISOString();
       const reason = event.event === "spamreport" ? "complaint" : event.event;
+      // A campaign and recycled address can resolve to a later signup. The RPC
+      // already ignores this for consent, but inserts a receipt before that check.
+      const createdAt = Date.parse(subscriber.created_at);
+      if (!Number.isFinite(createdAt)) throw new Error("Invalid contact creation time");
+      const predatesContact = timestamp < createdAt;
       if (process.env.SENDGRID_ATOMIC_EVENTS === "true") {
+        if (predatesContact) { skipped++; continue; }
         const { data: outcome, error } = await supabase.rpc("process_provider_suppression", {
           p_event_id: sendGridEventId({
             workspaceId: subscriber.workspace_id, campaignId: event.campaign_id ?? "",
@@ -125,7 +132,9 @@ export async function POST(req: NextRequest) {
         .eq("email", email)
         .eq("suppressed", false);
       if (suppressionError) throw suppressionError;
-      if (event.campaign_id) {
+      // Preserve legacy suppression until atomic processing is enabled. Never
+      // associate a pre-signup event with this contact in campaign history.
+      if (event.campaign_id && !predatesContact) {
         const { error: eventError } = await supabase.from("campaign_events").upsert({
           id: sendGridEventId({ workspaceId: subscriber.workspace_id, campaignId: event.campaign_id, subscriberId: subscriber.id, eventType: reason, occurredAt, providerEventId: typeof event.sg_event_id === "string" ? event.sg_event_id : undefined, messageId: typeof event.sg_message_id === "string" ? event.sg_message_id : undefined }),
           channel: "email",
