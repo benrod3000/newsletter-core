@@ -102,7 +102,10 @@ export async function POST(req: NextRequest) {
       // already ignores this for consent, but inserts a receipt before that check.
       const createdAt = Date.parse(subscriber.created_at);
       if (!Number.isFinite(createdAt)) throw new Error("Invalid contact creation time");
-      const predatesContact = timestamp < createdAt;
+      // Postgres keeps microseconds. When Date.parse truncates a later signup
+      // into the event's millisecond, it still postdates the RPC's ISO timestamp.
+      const hasSubMillisecond = /\.\d{3}\d*[1-9]/.test(subscriber.created_at);
+      const predatesContact = Math.trunc(timestamp) < createdAt + (hasSubMillisecond ? 1 : 0);
       if (process.env.SENDGRID_ATOMIC_EVENTS === "true") {
         if (predatesContact) { skipped++; continue; }
         const { data: outcome, error } = await supabase.rpc("process_provider_suppression", {

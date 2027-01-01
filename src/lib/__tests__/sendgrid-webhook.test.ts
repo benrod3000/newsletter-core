@@ -72,6 +72,13 @@ describe("atomic provider event processing", () => {
     expect(update).not.toHaveBeenCalled();
     expect(upsert).not.toHaveBeenCalled();
   });
+  it("does not round a later signup down to the event time", async () => {
+    vi.stubEnv("SENDGRID_ATOMIC_EVENTS", "true");
+    const { rpc } = setup({ ...contact, created_at: contact.created_at.replace(".000Z", ".000001+00:00") });
+    const result = await POST(request([{ ...event, subscriber_id: undefined }]));
+    expect(await result.json()).toMatchObject({ processed: 0, skipped: 1 });
+    expect(rpc).not.toHaveBeenCalled();
+  });
   it("keeps legacy suppression without writing pre-signup campaign history", async () => {
     const { update, upsert } = setup();
     const old = { ...event, subscriber_id: undefined, timestamp: event.timestamp - 1 };
