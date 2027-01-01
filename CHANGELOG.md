@@ -4,6 +4,8 @@ The public product changelog lives in the frontend at `src/data/changelog.js` an
 
 ## January 1, 2027
 
+- Guard direct SendGrid database calls against events older than a replacement contact. The `skip_pre_signup_provider_receipts` migration checks the locked contact before writing history. Retries of pre-signup events return `stale` each time. Existing receipts and consent rules for current contacts stay in place. Requires separate database rollout.
+
 - Keep SendGrid events that predate a contact out of that contact's campaign history. The atomic handler skips those events before recording a receipt. Legacy suppression is unchanged. [Test scope and limitations](docs/contact-erasure-readiness.md) cover the direct database path. No production webhook configuration or erasure change.
 
 - Count stale pending dispatches across all jobs before daily recovery. Report a positive count or a failed check through the existing error logger. See [delivery review](docs/delivery-review.md). No change to retry policy, schedule or schema.

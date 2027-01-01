@@ -33,8 +33,22 @@ BEGIN
 END $$;
 SET ROLE service_role;
 DO $$
-DECLARE t timestamptz := now()-interval '1 day';
+DECLARE
+  t timestamptz := now()-interval '1 day';
+  joined timestamptz;
+  kind text;
+  late uuid;
 BEGIN
+ SELECT created_at INTO STRICT joined FROM public.subscribers;
+ FOREACH kind IN ARRAY ARRAY['unsubscribe','complaint','bounce'] LOOP
+   late := gen_random_uuid();
+   IF public.test_event(late,kind,joined - interval '1 microsecond',NULL) IS DISTINCT FROM 'stale'
+     OR public.test_event(late,kind,joined - interval '1 microsecond',NULL) IS DISTINCT FROM 'stale'
+     THEN RAISE EXCEPTION 'unexpected pre-signup outcome for %',kind; END IF;
+ END LOOP;
+ IF EXISTS (SELECT FROM public.campaign_events)
+   OR EXISTS (SELECT FROM public.subscribers WHERE suppressed OR NOT consent_email_marketing)
+   THEN RAISE EXCEPTION 'pre-signup event changed history or consent'; END IF;
  IF public.test_event('00000000-0000-0000-0000-000000000010','bounce',t) <> 'applied' THEN RAISE EXCEPTION 'bounce not applied'; END IF;
  IF public.test_event('00000000-0000-0000-0000-000000000011','unsubscribe',t) <> 'applied' THEN RAISE EXCEPTION 'unsubscribe not applied'; END IF;
  IF EXISTS(SELECT 1 FROM public.subscribers WHERE consent_email_marketing OR NOT suppressed OR suppressed_reason <> 'bounce') THEN RAISE EXCEPTION 'consent or suppression inconsistent'; END IF;
@@ -48,6 +62,20 @@ BEGIN
  IF (SELECT count(*) FROM public.campaign_events) <> 4 THEN RAISE EXCEPTION 'unexpected receipt count'; END IF;
 END $$;
 RESET ROLE;
+-- An event exactly at creation is attributable, even without a consent timestamp.
+BEGIN;
+UPDATE public.subscribers SET consented_at=NULL,suppressed=false,suppressed_reason=null,suppressed_at=null;
+SET LOCAL ROLE service_role;
+DO $$
+DECLARE joined timestamptz;
+BEGIN
+ SELECT created_at INTO STRICT joined FROM public.subscribers;
+ IF public.test_event(gen_random_uuid(),'unsubscribe',joined) IS DISTINCT FROM 'applied'
+   THEN RAISE EXCEPTION 'signup boundary withdrawal ignored'; END IF;
+ IF NOT EXISTS (SELECT FROM public.subscribers WHERE suppressed AND NOT consent_email_marketing)
+   THEN RAISE EXCEPTION 'signup boundary consent not revoked'; END IF;
+END $$;
+ROLLBACK;
 UPDATE public.subscribers SET suppressed=false,suppressed_reason=null,suppressed_at=null,consent_email_marketing=true;
 ALTER TABLE public.subscribers ADD CONSTRAINT test_injected_failure CHECK (suppressed_reason IS DISTINCT FROM 'complaint');
 SET ROLE service_role;

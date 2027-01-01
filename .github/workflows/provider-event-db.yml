@@ -5,6 +5,7 @@ on:
   pull_request:
     paths:
       - 'scripts/sql/**'
+      - 'supabase/migrations/*provider*.sql'
       - '.github/workflows/provider-event-db.yml'
       - 'app/api/webhooks/sendgrid/**'
 permissions:
