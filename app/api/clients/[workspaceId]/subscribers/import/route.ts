@@ -194,7 +194,7 @@ export const POST = withWorkspace<{ workspaceId: string }>(
       // loudly: one "N/A" or "01/15/1990" in a spreadsheet would abort every row
       // in its batch with a 500, after earlier batches had already committed. Drop the unparseable value, keep the subscriber, say so.
       if (key === "date_of_birth" && !isIsoDate(record[header])) {
-        skipped.push(`Row ${i + 2}: ignored date_of_birth "${record[header]}" (expected YYYY-MM-DD)`);
+        skipped.push(`Row ${i + 2}: ignored date_of_birth (expected YYYY-MM-DD)`);
         continue;
       }
 
@@ -204,7 +204,7 @@ export const POST = withWorkspace<{ workspaceId: string }>(
       if (key === "latitude" || key === "longitude") {
         const parsed = parseCoordinate(record[header], key === "latitude" ? 90 : 180);
         if (parsed === null) {
-          skipped.push(`Row ${i + 2}: ignored ${key} "${record[header]}" (expected a number)`);
+          skipped.push(`Row ${i + 2}: ignored ${key} (expected a number)`);
           continue;
         }
         subscriber[key] = parsed;
@@ -259,7 +259,7 @@ export const POST = withWorkspace<{ workspaceId: string }>(
     // successful import that happened to process nothing.
     if (error) {
       return NextResponse.json(
-        { error: `Import failed: ${error.message}`, processed, existing: attempted - processed },
+        { error: "Import stopped. Check your list before retrying.", processed, existing: attempted - processed },
         { status: 500 }
       );
     }
