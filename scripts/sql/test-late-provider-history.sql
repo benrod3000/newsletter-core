@@ -33,20 +33,23 @@ BEGIN
   -- Measure retention separately from consent. A stale response alone proves neither.
   FOR attempt IN 1..2 LOOP
     IF public.process_provider_suppression(late,w,campaign,replacement,address,'unsubscribe',earlier)
-        IS DISTINCT FROM (CASE WHEN attempt=1 THEN 'stale' ELSE 'duplicate' END)
+        IS DISTINCT FROM 'stale'
       THEN RAISE EXCEPTION 'unexpected delayed event outcome'; END IF;
   END LOOP;
   IF NOT EXISTS (SELECT FROM public.subscribers WHERE id=replacement AND workspace_id=w
     AND suppressed IS FALSE AND consent_email_marketing IS TRUE)
     THEN RAISE EXCEPTION 'older event changed current permission'; END IF;
   SELECT count(*) INTO retained FROM public.campaign_events
-    WHERE workspace_id=w AND campaign_id=campaign AND email=address;
-  IF retained>1 THEN RAISE EXCEPTION 'duplicate retained history'; END IF;
+    WHERE id=late OR (workspace_id=w AND (email=address OR subscriber_id=replacement));
+  IF retained<>0 THEN RAISE EXCEPTION 'late replay restored identifying history'; END IF;
   RAISE NOTICE 'Late provider rehearsal: identifying event rows after stale replay = %', retained;
 
   IF public.process_provider_suppression(current_event,w,campaign,replacement,address,'unsubscribe',now())
       IS DISTINCT FROM 'applied'
     THEN RAISE EXCEPTION 'current withdrawal ignored'; END IF;
+  IF public.process_provider_suppression(current_event,w,campaign,replacement,address,'unsubscribe',now())
+      IS DISTINCT FROM 'duplicate'
+    THEN RAISE EXCEPTION 'current withdrawal replay missed'; END IF;
   IF NOT EXISTS (SELECT FROM public.subscribers WHERE id=replacement AND suppressed IS TRUE
       AND consent_email_marketing IS FALSE)
     OR NOT EXISTS (SELECT FROM public.campaign_events WHERE workspace_id=w AND campaign_id=campaign

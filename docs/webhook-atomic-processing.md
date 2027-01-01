@@ -6,7 +6,7 @@ A signed envelope can arrive today with an unsubscribe from Monday. Verify the e
 
 The [handler](../app/api/webhooks/sendgrid/route.ts) requires webhook authentication. A public key takes precedence over a shared secret. Without either, it stops before processing any events. A verified event needs a campaign or contact ID. An address alone cannot identify a workspace. An explicit old ID cannot fall back to an address match.
 
-With `SENDGRID_ATOMIC_EVENTS=true`, the handler skips events that predate the matched contact. A retry repeats the same check without creating a receipt. For other events it invokes [process_provider_suppression](../supabase/migrations/20261214191841_atomic_provider_suppression.sql). The function locks the matching contact and writes a campaign event as the receipt, including when no campaign was supplied.
+With `SENDGRID_ATOMIC_EVENTS=true`, the handler skips events that predate the matched contact. A retry repeats the same check without creating a receipt. For other events it invokes [process_provider_suppression](../supabase/migrations/20270101194017_skip_pre_signup_provider_receipts.sql). The updated function locks the matching contact and checks creation time again. Earlier events return `stale` on each attempt without writing a receipt. An event at or after signup gets a receipt even if no campaign was supplied.
 
 - A duplicate receipt leaves consent unchanged.
 - An event older than a later opt-in on the same contact can still leave a receipt. It cannot reverse that newer opt-in.
@@ -19,4 +19,4 @@ The legacy path uses separate writes. It omits campaign history for events older
 
 The [signed fixture](../src/lib/__tests__/local-late-webhook.test.ts) uses temporary keys and a disposable database. The [database tests](../scripts/sql/test-atomic-provider-full-schema.sql) check duplicates, consent changes and campaignless events. Neither proves that a live provider is connected.
 
-Keep [erasure under review](contact-erasure-readiness.md). Receipts can contain an address. Direct calls to the database function bypass the handler’s time check. Review retained copies and verify actual provider retry timing before relying on this for live requests.
+Keep [erasure under review](contact-erasure-readiness.md). Receipts can contain an address. Check that the database migration is installed before relying on direct calls. Older versions can save an address before checking the event time. Review retained copies and verify actual provider retry timing before relying on this for live requests.
