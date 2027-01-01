@@ -1,0 +1,52 @@
+name: Media recovery
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/media-recovery.yml'
+      - 'src/lib/__tests__/local-media-recovery.test.ts'
+      - 'app/api/clients/**/assets/**'
+      - 'supabase/migrations/*asset*.sql'
+      - 'src/lib/assets.ts'
+permissions:
+  contents: read
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.54.11
+      - run: npm ci
+      - name: Restore synthetic media to a separate local project
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          lab=$(mktemp -d "$RUNNER_TEMP/veloce-media.XXXXXXXX")
+          trap 'rm -rf -- "$lab"' EXIT
+          mkdir "$lab/copy"
+          for phase in source target; do
+            (
+              mkdir "$lab/velocemedia$phase"
+              cd "$lab/velocemedia$phase"
+              supabase init
+              mkdir -p supabase/migrations
+              cp -R "$GITHUB_WORKSPACE/supabase/migrations/." supabase/migrations/
+              trap 'supabase stop --no-backup' EXIT
+              supabase start > "$lab/start.log" 2>&1 || { echo "Local Supabase startup failed ($phase)"; exit 1; }
+              export RC_MEDIA_PROJECT="$PWD" RC_MEDIA_PHASE="$phase"
+              # Only run the local fixture. Never start the web app or its schedulers.
+              (cd "$GITHUB_WORKSPACE" && npm test -- src/lib/__tests__/local-media-recovery.test.ts)
+              supabase stop --no-backup
+              trap - EXIT
+            )
+          done
