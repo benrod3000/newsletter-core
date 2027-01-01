@@ -33,3 +33,15 @@ The [disposable runner](../scripts/test-contact-erasure.py) restores synthetic o
 This is a partial database exercise. Imagine the backup ends at entry 40 and a separate record shows that the last entry was 42. If you have only 41, stop. If you have only 42, stop. Verify that both entries belong to the right workspace before applying either. The test rejects missing, duplicate, reversed and out-of-scope entries before writing. It then applies the complete pair twice.
 
 The rehearsal uses a fixed in-memory record of synthetic addresses. It reads no withdrawal list from the source after the snapshot. The fixture assumes a trusted cutoff and complete, verified entries. It does not establish durable storage, authenticity or access controls for a real inventory. It does not recover a lost production database, contact a provider, reconcile live jobs, or implement an operational pause. Independent inventory storage, actual retention periods and recovery authority remain open.
+
+## Restoring a giveaway file
+
+Imagine two artists each uploaded a file named `tour.txt`. The files have the same length. Seeing the right title and file size in both libraries would still miss a swap.
+
+The [media rehearsal](../.github/workflows/media-recovery.yml) uses two fictional workspaces and separate local Supabase projects. The [test](../src/lib/__tests__/local-media-recovery.test.ts) copies five tables scoped to the fixtures and downloads the objects separately. It stops the source, runs migrations on a fresh target, restores the rows and confirms the target folders are still empty. It checks each object against the original workspace, path, byte count and SHA-256 digest before uploading it. It then opens the restored links and checks the actual contents, widget references, quota usage and access to each library. The links themselves are public by design.
+
+Run **Media recovery** in Actions to repeat the exercise. It uses only disposable local services. No real accounts, sending credentials, hosted data, schedules or backup artifacts are needed. Never point the fixture at a hosted project.
+
+For a real restore, keep sending paused. Record the snapshot time, elapsed time, schema and grant checks, missing or extra objects, checksums and reviewer decision in the restricted recovery log. Keep the manifest with the protected backup and verify its provenance separately. If the destination host changes, check the links in saved content as well as the library. Hold the restore for review on any mismatch.
+
+The rehearsal uses the same local URL on fresh infrastructure. It does not establish production backup coverage, a trusted offsite copy, key recovery, new-domain link repair or recovery time for an entire account.
