@@ -20,7 +20,7 @@ jobs:
       - name: Confirm signup functions were installed by migration replay
         run: |
           docker exec -i "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)" psql -U postgres -d postgres -v ON_ERROR_STOP=1 <<'SQL'
-          DO $
+          DO $grants$
           DECLARE fn regprocedure;
           BEGIN
             FOREACH fn IN ARRAY ARRAY[
@@ -33,7 +33,7 @@ jobs:
               THEN RAISE EXCEPTION 'Unexpected signup privileges for %',fn;
               END IF;
             END LOOP;
-          END $;
+          END $grants$;
           SQL
       - name: Verify provider migration matches tested SQL
         run: cmp scripts/sql/atomic-provider-event.sql supabase/migrations/20261214191841_atomic_provider_suppression.sql

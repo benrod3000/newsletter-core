@@ -1793,7 +1793,8 @@ export type Database = {
       }
       process_provider_suppression: {
         Args: {
-          p_campaign_id: string
+          // The SQL function explicitly permits events without a campaign.
+          p_campaign_id: string | null
           p_email: string
           p_event_id: string
           p_event_type: string
