@@ -139,7 +139,7 @@ jobs:
       - name: Verify contact erasure rollback and concurrent enqueue
         timeout-minutes: 3
         run: python3 scripts/test-contact-erasure.py "$(docker ps --filter name=supabase_db_ --format '{{.Names}}' | head -n 1)"
-      - name: Replay signed notifications after the committed erasure on local Supabase
+      - name: Replay old email links and signed notifications after erasure on local Supabase
         timeout-minutes: 2
         run: |
           python3 - <<'PY'
@@ -147,7 +147,8 @@ jobs:
           config = json.loads(subprocess.check_output(['supabase','status','-o','json']))
           env = dict(os.environ, RC_LOCAL_ERASURE='1', SUPABASE_URL=config['API_URL'],
                      SUPABASE_SERVICE_ROLE_KEY=config['SERVICE_ROLE_KEY'])
-          subprocess.run(['npm','test','--','src/lib/__tests__/local-late-webhook.test.ts'], env=env, check=True)
+          subprocess.run(['npm','test','--','src/lib/__tests__/local-late-webhook.test.ts',
+                          'src/lib/__tests__/local-old-message.test.ts'], env=env, check=True)
           PY
       - name: Rehearse WordPress.com registration, returning login and MFA on local Supabase
         timeout-minutes: 3

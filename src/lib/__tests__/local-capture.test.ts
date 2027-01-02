@@ -738,3 +738,70 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("applied map reach counts a fil
     email_exclusions:{suppressed:2,no_permission:2,unconfirmed:1,other:0} });
   await checkEstimate(0);
 },30000);
+
+test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("a new signup never inherits the removed contact's submissions at the same address", async () => {
+  expect(process.env.GITHUB_ACTIONS).toBe("true");
+  expect(process.env.SUPABASE_URL).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+$/);
+  const { DELETE: remove } = await import("../../../app/api/clients/[workspaceId]/subscribers/[id]/route");
+  const { GET: history } = await import("../../../app/api/clients/[workspaceId]/subscribers/[id]/submissions/route");
+  const { GET: exportContact } = await import("../../../app/api/clients/[workspaceId]/gdpr/export/[subscriberId]/route");
+  const { captureIntelligence } = await import("../capture-intelligence");
+  const db = getSupabaseClient();
+  const org = randomUUID(), workspaceId = randomUUID(), user = randomUUID(), widget = randomUUID();
+  const owner = "forms-owner@example.invalid";
+  await db.from("organizations").insert({ id: org, name: "Form history" }).throwOnError();
+  await db.from("clients").insert({ id: workspaceId, org_id: org, name: "Tour", slug: workspaceId, sandbox_mode: true }).throwOnError();
+  await db.from("workspace_users").insert({ id: user, workspace_id: workspaceId, email: owner,
+    password_hash: "disabled", role: "owner", is_active: true }).throwOnError();
+  await db.from("widgets").insert({ id: widget, workspace_id: workspaceId, name: "Tour", slug: widget,
+    type: "newsletter", is_active: true, subscribe_to_list: true, collect_location: false }).throwOnError();
+  const headers = { Authorization: "Bearer " + createClientJWT(workspaceId, user, owner, "owner") };
+  const request = (path: string, method = "GET") => new NextRequest(
+    "http://localhost/api/clients/" + workspaceId + path, { method, headers });
+
+  async function submit(attempt: string) {
+    const response = await POST(new NextRequest("http://localhost/api/public/forms/" + widget + "/submit", {
+      method: "POST", headers: { "content-type": "application/json", "x-vercel-forwarded-for": "192.0.2.42" },
+      body: JSON.stringify({ attempt_id: attempt, email: "fan@example.invalid", permission_version: "capture-analytics-v1",
+        displayed_subscription: true, analytics_consent: false }),
+    }), { params: Promise.resolve({ id: widget }) });
+    expect(response.status).toBe(200);
+    return response.json();
+  }
+  async function linked() {
+    const { data } = await db.from("widget_submissions").select("id,subscriber_id")
+      .eq("workspace_id", workspaceId).eq("widget_id", widget).not("subscriber_id", "is", null)
+      .single().throwOnError();
+    if (!data.subscriber_id) throw new Error("Expected one linked submission");
+    return { submission: data.id, id: data.subscriber_id };
+  }
+
+  const originalAttempt = randomUUID();
+  expect(await submit(originalAttempt)).toMatchObject({ ok: true });
+  const original = await linked();
+  const removal = await remove(request("/subscribers/" + original.id, "DELETE"),
+    { params: Promise.resolve({ workspaceId, id: original.id }) });
+  expect(removal.status).toBe(200);
+  expect(await submit(randomUUID())).toMatchObject({ ok: true });
+  const current = await linked();
+  expect(current.id).not.toBe(original.id);
+  await db.from("subscribers").update({ phone_number: "+12025550123" })
+    .eq("workspace_id", workspaceId).eq("id", current.id).throwOnError();
+  expect(await submit(originalAttempt)).toMatchObject({ ok: true, replayed: true });
+  const { data: previous } = await db.from("widget_submissions").select("subscriber_id")
+    .eq("workspace_id", workspaceId).eq("id", original.submission).single().throwOnError();
+  expect(previous.subscriber_id).toBeNull();
+
+  const list = await history(request("/subscribers/" + current.id + "/submissions"),
+    { params: Promise.resolve({ workspaceId, id: current.id }) });
+  expect(list.status).toBe(200);
+  expect(await list.json()).toMatchObject({ submissions: [{ id: current.submission }], has_more: false });
+  const file = await exportContact(request("/gdpr/export/" + current.id),
+    { params: Promise.resolve({ workspaceId, subscriberId: current.id }) });
+  expect(file.status).toBe(200);
+  expect(await file.json()).toMatchObject({ subscriber: { id: current.id, phone_number: "+12025550123" },
+    capture_form_submissions: [{ id: current.submission }], export_scope: { linked_records_only: true } });
+  const report = await captureIntelligence(workspaceId, widget, "2000-01-01T00:00:00Z", "2100-01-01T00:00:00Z");
+  expect(report).toMatchObject({ submission_rows: 2, unlinked_submission_rows: 1,
+    distinct_linked_contacts: 1, current_email_eligible: 1 });
+}, 30000);

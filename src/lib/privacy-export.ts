@@ -2,7 +2,9 @@ import type { Json } from "./database.types";
 
 // Explicit projections protect action tokens and prevent new columns from
 // silently appearing in downloadable subject records.
-export const SUBJECT_FIELDS = "id,workspace_id,email,first_name,last_name,phone,phone_number,date_of_birth,job_title,created_at,confirmed,reminded,consent_email_marketing,consent_analytics_tracking,consent_source,consent_text,consent_version,consented_at,sms_consent,sms_consented_at,suppressed,suppressed_at,suppressed_reason,health_score,city,region,country,postal_code,latitude,longitude,coordinate_source,timezone,locale,ip,user_agent,utm_source,utm_medium,utm_campaign" as const;
+// Migration 072 consolidates contact numbers into phone_number. The old phone
+// column can still exist on earlier installations, but a clean restore omits it.
+export const SUBJECT_FIELDS = "id,workspace_id,email,first_name,last_name,phone_number,date_of_birth,job_title,created_at,confirmed,reminded,consent_email_marketing,consent_analytics_tracking,consent_source,consent_text,consent_version,consented_at,sms_consent,sms_consented_at,suppressed,suppressed_at,suppressed_reason,health_score,city,region,country,postal_code,latitude,longitude,coordinate_source,timezone,locale,ip,user_agent,utm_source,utm_medium,utm_campaign" as const;
 export const EVENT_FIELDS = "id,campaign_id,channel,email,event_type,occurred_at" as const;
 export const NOTE_FIELDS = "id,created_at,note" as const;
 export const SUBMISSION_FIELDS = "id,widget_id,email,created_at,message,postal_code,latitude,longitude,location_source,ip_address,user_agent,ip_context" as const;

@@ -29,6 +29,7 @@ function query(service: boolean) {
     const linked = { workspace_id: WS, subscriber_id: SUB };
     const rows: Record<string, Record<string, unknown>[]> = {
       subscribers: [{ id: SUB, workspace_id: WS, email: "fan@example.invalid", confirmed: true,
+        phone_number: "+12025550123", phone: "secret-legacy-phone",
         confirmation_token: "secret-confirm", unsubscribe_token: "secret-unsubscribe",
         future_token: "secret-future", referrer: "secret-referrer", ip: "192.0.2.1", consent_email_marketing: state.consent, suppressed: state.suppressed }],
       campaign_events: [{ id: "a", ...linked, occurred_at: stamp, event_type: "click", url: "secret-url", metadata: { key: "secret-event" } }],
@@ -123,7 +124,7 @@ describe("contact privacy downloads", () => {
     expect(json).not.toContain("other@example.invalid");
     expect(json).not.toContain("detached@example.invalid");
     const report = JSON.parse(json);
-    expect(report.subscriber).toMatchObject({ email: "fan@example.invalid", consent_email_marketing: true, ip: "192.0.2.1" });
+    expect(report.subscriber).toMatchObject({ email: "fan@example.invalid", phone_number: "+12025550123", consent_email_marketing: true, ip: "192.0.2.1" });
     expect(report.campaigns).toEqual([{ id: "a", occurred_at: stamp, event_type: "click" }]);
     expect(report.tags).toEqual([{ tag: "merch", created_at: stamp }]);
     expect(report.notes[0]).toMatchObject({ note: "prefers vinyl" });
@@ -204,7 +205,7 @@ describe("contact privacy downloads", () => {
     expect(res.headers.get("Cache-Control")).toBe("no-store");
     const json = await res.text();
     expect(json).not.toContain("secret-");
-    expect(JSON.parse(json)).toMatchObject({ subscriber: { email: "fan@example.invalid" },
+    expect(JSON.parse(json)).toMatchObject({ subscriber: { email: "fan@example.invalid", phone_number: "+12025550123" },
       export_scope: { complete_subject_access_response: false, legacy_subscriber_and_events_only: true } });
     expect(state.calls.find(call => call.table === "campaign_events")?.filters).toEqual({ subscriber_id: SUB, workspace_id: WS });
     expect(state.writes).toBe(1); // existing legacy admin audit, not a contact mutation
