@@ -46,6 +46,12 @@ An empty search cannot rule out bulk CSV files, unlogged downloads, old addresse
 
 Suppose a signup for the LA show has lost its contact link. The submission says it belongs to the festival, but the form belongs to the venue. If the email matches a request from the venue, leave the case open. Check the form and submission together before deciding who owns that history. Apply the same check to a click and its campaign. If both records belong to a separate workspace, leave them alone even when the email matches.
 
+### An old form response and a new signup share an address
+
+A fan signs up for the tour list, gets removed through Contacts and signs up again. The form report can show two responses and one current contact. Ordinary removal leaves the earlier response without a contact link. A retry of the first submission must leave it that way.
+
+The [capture test](../src/lib/__tests__/local-capture.test.ts) exercises both signups and ordinary removal. The owner’s contact history and individual export must show only the second response. For a privacy request, review the older response separately. An address match alone cannot establish ownership or authorize reconnecting the records.
+
 ### Campaign history rehearsal
 
 Run the full schema workflow in disposable CI. The retention fixture starts with a linked event, then tests a detached address, a different contact with that address, an inconsistent address and a foreign campaign. Each case must return `review` without a deletion audit. After restoring the correct link, force audit failure and then exercise the successful path. A separate workspace with the same email must stay unchanged. The runner rolls back the transaction.
