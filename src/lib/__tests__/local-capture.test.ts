@@ -785,6 +785,8 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("a new signup never inherits th
   expect(await submit(randomUUID())).toMatchObject({ ok: true });
   const current = await linked();
   expect(current.id).not.toBe(original.id);
+  await db.from("subscribers").update({ phone_number: "+12025550123" })
+    .eq("workspace_id", workspaceId).eq("id", current.id).throwOnError();
   expect(await submit(originalAttempt)).toMatchObject({ ok: true, replayed: true });
   const { data: previous } = await db.from("widget_submissions").select("subscriber_id")
     .eq("workspace_id", workspaceId).eq("id", original.submission).single().throwOnError();
@@ -797,7 +799,7 @@ test.runIf(process.env.RC_LOCAL_CAPTURE === "1")("a new signup never inherits th
   const file = await exportContact(request("/gdpr/export/" + current.id),
     { params: Promise.resolve({ workspaceId, subscriberId: current.id }) });
   expect(file.status).toBe(200);
-  expect(await file.json()).toMatchObject({ subscriber: { id: current.id },
+  expect(await file.json()).toMatchObject({ subscriber: { id: current.id, phone_number: "+12025550123" },
     capture_form_submissions: [{ id: current.submission }], export_scope: { linked_records_only: true } });
   const report = await captureIntelligence(workspaceId, widget, "2000-01-01T00:00:00Z", "2100-01-01T00:00:00Z");
   expect(report).toMatchObject({ submission_rows: 2, unlinked_submission_rows: 1,
