@@ -73,7 +73,7 @@ function mockData(existing: boolean, permission: boolean, race = false, failure 
         insert(payload);
         return query;
       },
-      update,
+      update: table === "widget_submissions" ? () => query : update,
       single: async () => race ? { error: { code: "23505" } } : { data: saved },
       maybeSingle: async () => {
         if (table === "widget_submissions") return { data: keys.has(key) ? { id: key } : null };
@@ -108,6 +108,7 @@ function submit(analytics: unknown, displayed = true, attempt_id?: string, extra
 }
 describe("Capture Form submission permissions", () => {
   beforeEach(() => {
+    vi.stubEnv("JWT_SECRET", "disposable-signature-fixture");
     mocks.sms.mockReturnValue(false);
     mocks.from.mockReset();
     mocks.deliver.mockReset().mockResolvedValue({ sent: true });

@@ -7,7 +7,7 @@ import type { Json } from "./database.types";
 export const SUBJECT_FIELDS = "id,workspace_id,email,first_name,last_name,phone_number,date_of_birth,job_title,created_at,confirmed,reminded,consent_email_marketing,consent_analytics_tracking,consent_source,consent_text,consent_version,consented_at,sms_consent,sms_consented_at,suppressed,suppressed_at,suppressed_reason,health_score,city,region,country,postal_code,latitude,longitude,coordinate_source,timezone,locale,ip,user_agent,utm_source,utm_medium,utm_campaign" as const;
 export const EVENT_FIELDS = "id,campaign_id,channel,email,event_type,occurred_at" as const;
 export const NOTE_FIELDS = "id,created_at,note" as const;
-export const SUBMISSION_FIELDS = "id,widget_id,email,created_at,message,postal_code,latitude,longitude,location_source,ip_address,user_agent,ip_context" as const;
+export const SUBMISSION_FIELDS = "id,widget_id,email,created_at,email_status,email_status_at,email_measurement,email_first_open_at,email_first_click_at,message,postal_code,latitude,longitude,location_source,ip_address,user_agent,ip_context" as const;
 
 // This is deliberately narrower than the JSON stored in legacy rows.
 // Do not copy arbitrary keys or nested values into the export.

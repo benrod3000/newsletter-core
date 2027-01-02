@@ -10,20 +10,25 @@ export type LeadMagnetEmailResult = { sent: true } | { sent: false; reason: stri
 export function buildTrackedLeadMagnetUrl({
   appUrl,
   subscriberId,
+  submissionId,
   leadUrl,
   leadTitle,
 }: {
   appUrl: string;
   subscriberId: string;
+  submissionId?: string;
   leadUrl: string;
   leadTitle?: string | null;
 }): string {
   const destination = trackedDestination(leadUrl);
   if (!destination) throw new Error("Invalid download URL");
-  const signature = signTracking("lead-magnet", null, subscriberId, destination, leadTitle || null);
+  const signature = submissionId
+    ? signTracking("form-download", submissionId, subscriberId, destination, leadTitle || null)
+    : signTracking("lead-magnet", null, subscriberId, destination, leadTitle || null);
   if (!signature) return destination;
   const tracked = new URL("/api/track/click", appUrl);
   tracked.searchParams.set("s", subscriberId);
+  if (submissionId) tracked.searchParams.set("f", submissionId);
   tracked.searchParams.set("u", encodeURIComponent(destination));
   tracked.searchParams.set("kind", "lead_magnet");
   if (leadTitle) tracked.searchParams.set("title", leadTitle);
@@ -93,6 +98,7 @@ export async function sendLeadMagnetEmail({
   emailSubject,
   emailBody,
   emailHeading,
+  submissionId,
   trackingAllowed = false,
   branding = DEFAULT_BRANDING,
 }: {
@@ -134,6 +140,7 @@ export async function sendLeadMagnetEmail({
    * somewhere else. Uses the same shell as `buildHtmlFromEditor`, so a lead magnet
    * and a campaign read as the same sender.
    */
+  submissionId?: string;
   trackingAllowed?: boolean;
   branding?: Branding;
 }): Promise<LeadMagnetEmailResult> {
@@ -159,9 +166,17 @@ export async function sendLeadMagnetEmail({
 
   try {
     const downloadUrl = trackingAllowed
-      ? buildTrackedLeadMagnetUrl({ appUrl: baseUrl, subscriberId, leadUrl, leadTitle })
+      ? buildTrackedLeadMagnetUrl({ appUrl: baseUrl, subscriberId, submissionId, leadUrl, leadTitle })
       : trackedDestination(leadUrl);
     if (!downloadUrl) throw new Error("Invalid download URL");
+
+    const signature = trackingAllowed && submissionId
+      ? signTracking("form-open", submissionId, subscriberId) : null;
+    const pixel = signature
+      ? `<img src="${escapeHtml(baseUrl + "/api/track/open?" + new URLSearchParams({
+          f: submissionId!, s: subscriberId, sig: signature,
+        }))}" width="1" height="1" alt="">` : "";
+    const notice = pixel ? " You allowed measurement of opens and download clicks for this email." : "";
 
     // CAN-SPAM requires the opt-out mechanism in the message itself, not only in
     // a header. A widget subscriber is on a list now, so this is not exempt.
@@ -256,7 +271,7 @@ export async function sendLeadMagnetEmail({
           ${bodyHtml}
           <div style="border-top:1px solid ${hairline};font-size:0;line-height:0;margin:8px 0 22px;">&nbsp;</div>
           <p style="color:#71717a;font-family:Helvetica,Arial,sans-serif;font-size:12px;line-height:1.6;margin:0 0 8px;">
-            You received this because you requested ${safeLabel}${safeSender ? ` from ${safeSender}` : ""}.${unsubscribeHtml}
+            You received this because you requested ${safeLabel}${safeSender ? ` from ${safeSender}` : ""}.${notice}${unsubscribeHtml}
           </p>
           <p style="color:#a1a1aa;font-family:Helvetica,Arial,sans-serif;font-size:12px;line-height:1.6;margin:0;">
             If the button does not work, use this link:<br>
@@ -266,9 +281,10 @@ export async function sendLeadMagnetEmail({
       </table>
     </td></tr>
   </table>
+  ${pixel}
 </body>
 </html>`,
-        text: `${bodyText}\n\nYou received this because you requested it${sender ? ` from ${sender}` : ""}.${unsubscribeText}`,
+        text: `${bodyText}\n\nYou received this because you requested it${sender ? ` from ${sender}` : ""}.${notice}${unsubscribeText}`,
         ...(unsubscribeToken ? { listUnsubscribe: `${baseUrl}/api/unsubscribe?token=${unsubscribeToken}` } : {}),
       },
       resolved.config

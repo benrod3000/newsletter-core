@@ -25,8 +25,8 @@ export const GET = withWorkspace<{ workspaceId: string; id: string }>(
     // Separate explicit selections prevent the response for an editor from
     // including the raw IP address. No referrer, user agent, message or email.
     const columns = ctx.role === "owner"
-      ? "id,widget_id,created_at,location_source,latitude,longitude,postal_code,ip_context,ip_address"
-      : "id,widget_id,created_at,location_source,latitude,longitude,postal_code,ip_context";
+      ? "id,widget_id,created_at,location_source,latitude,longitude,postal_code,email_status,email_status_at,email_measurement,email_first_open_at,email_first_click_at,ip_context,ip_address"
+      : "id,widget_id,created_at,location_source,latitude,longitude,postal_code,email_status,email_status_at,email_measurement,email_first_open_at,email_first_click_at,ip_context";
     // Detailed columns are restricted at the database layer. This privileged
     // read follows current membership, role and contact-ownership checks above;
     // both workspace and subscriber filters are mandatory.

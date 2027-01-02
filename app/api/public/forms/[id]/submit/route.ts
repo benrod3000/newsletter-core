@@ -1,5 +1,5 @@
 import { formLinkSource } from "@/lib/form-link-source";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { getSupabaseClient } from "@/lib/supabase";
 import { readFormIpContext, formIpSnapshot } from "@/lib/form-ip-context";
@@ -96,6 +96,7 @@ export async function POST(
     sms_consent?: boolean;
     sms_notice?: string;
     analytics_consent?: boolean;
+    download_measurement?: string;
     permission_version?: string;
     displayed_subscription?: boolean;
     postal_code?: string;
@@ -174,6 +175,12 @@ export async function POST(
       body.displayed_subscription !== subscribes || typeof body.analytics_consent !== "boolean")) {
     return NextResponse.json({ error: "This form has changed. Refresh the page and try again." }, { status: 409, headers: CORS_HEADERS });
   }
+  // One-time measurement is never copied to the subscriber's permissions.
+  const oneTime = body.download_measurement === "download-v1";
+  if (body.download_measurement !== undefined && (!oneTime || subscribes || widget.type !== "lead_magnet" ||
+      body.permission_version !== "capture-analytics-v1" || body.analytics_consent !== false)) {
+    return NextResponse.json({ error: "Refresh the form and check the download option." }, { status: 409, headers: CORS_HEADERS });
+  }
   const permission = newCapturePermission(subscribes, body.analytics_consent, body.permission_version);
 
   /*
@@ -237,6 +244,7 @@ export async function POST(
         workspaceId, widget.id, body.attempt_id, email, finalFirstName, finalLastName,
         body.phone, smsConsentGiven, finalMessage, body.postal_code, body.browser_latitude,
         body.browser_longitude, body.analytics_consent, body.permission_version, subscribes,
+        ...(oneTime ? ["download-v1"] : []),
       ])).digest();
     // UUIDv8 with a custom SHA-256 payload.
     hash[6] = (hash[6] & 0x0f) | 0x80;
@@ -324,8 +332,15 @@ export async function POST(
     }
   }
 
+  const receiptId = submissionId ?? randomUUID();
+  const wantsFile = !!downloadUrl && widget.type === "lead_magnet";
+  const measurement = !wantsFile || suppressed || !unsubscribeToken || !process.env.JWT_SECRET ? "off"
+    : oneTime ? "download_v1" : permission.consent_analytics_tracking ? "contact_v1" : "off";
   const { error: submissionError } = await supabase.from("widget_submissions").insert({
-    ...(submissionId ? { id: submissionId } : {}),
+    id: receiptId,
+    email_status: !wantsFile ? "not_requested" : suppressed ? "not_sent" : "unconfirmed",
+    email_status_at: new Date().toISOString(),
+    email_measurement: measurement,
     widget_id: widget.id,
     subscriber_id: subscriberId,
     // NOT NULL since migration 048.
@@ -380,6 +395,8 @@ export async function POST(
   // 24 hours even in the case where one existed.
   let leadMagnetSent = false;
   let leadMagnetReason: string | undefined;
+  let outcome: "not_sent" | "unconfirmed" | "accepted" = "not_sent";
+  let measured = false;
 
   if (!suppressed) {
     // Only lead magnets. A coupon widget stores its code in this same column and
@@ -413,8 +430,12 @@ export async function POST(
           }
           leadMagnetReason = "Email delivery unavailable.";
         } else {
+          measured = measurement === "download_v1" ||
+            (measurement === "contact_v1" && savedPermission.consent_analytics_tracking === true);
+          outcome = "unconfirmed";
           const result = await sendLeadMagnetEmail({
-            trackingAllowed: permission.consent_analytics_tracking && savedPermission.consent_analytics_tracking === true,
+            submissionId: receiptId,
+            trackingAllowed: measured,
             email,
             subscriberId,
             leadUrl: downloadUrl,
@@ -428,6 +449,7 @@ export async function POST(
             emailHeading: widget.email_heading,
           });
           leadMagnetSent = result.sent;
+          if (result.sent) outcome = "accepted";
           if (!result.sent) {
             leadMagnetReason = result.reason;
             logError(new Error("Lead magnet email not sent"), {
@@ -444,6 +466,20 @@ export async function POST(
           route: "public.forms.submit.lead-magnet", widgetId: id,
         });
       }
+    }
+  }
+
+  // Record acceptance, never infer inbox delivery. Do not overwrite a concurrent
+  // withdrawal or turn a missing receipt into a reason to dispatch again.
+  if (wantsFile && !suppressed) {
+    try {
+      const { error } = await supabase.from("widget_submissions").update({
+        email_status: outcome, email_status_at: new Date().toISOString(),
+        ...(!measured ? { email_measurement: "off" } : {}),
+      }).eq("workspace_id", workspaceId).eq("subscriber_id", subscriberId).eq("id", receiptId);
+      if (error) throw error;
+    } catch {
+      logError(new Error("Form email outcome unavailable"), { route: "public.forms.submit.receipt", widgetId: id });
     }
   }
 
