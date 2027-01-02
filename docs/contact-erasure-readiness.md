@@ -58,7 +58,17 @@ On Monday a fan unsubscribes. On Tuesday they sign up again with the same email 
 
 The [signed route test](../src/lib/__tests__/local-late-webhook.test.ts) starts with a committed erasure in a disposable database. It delivers Monday’s notification with a fresh signature. The old ID no longer matches. When only the campaign and address match, the atomic SendGrid handler skips events older than the new contact on every retry. It saves no new receipt for those events. A current unsubscribe still revokes permission and creates one receipt even if delivered twice. The legacy path keeps its previous suppression behavior and omits the pre-signup history.
 
-The [direct database rehearsal](../scripts/sql/test-late-provider-history.sql) calls the database function with the replacement ID. The updated function must return `stale` twice, keep zero new identifying rows and apply a current withdrawal exactly once. Verify the installed database version separately. The migration leaves every existing receipt intact. This check does not cover actions after signup on old messages, same-contact consent changes or copies already held by a provider. Keep erasure paused. Record each remaining copy’s custodian, purpose, applicable retention decision, review date and verified outcome in the restricted case log. Include exports, event history, provider copies and backups.
+The [direct database rehearsal](../scripts/sql/test-late-provider-history.sql) calls the database function with the replacement ID. The updated function must return `stale` twice, keep zero new identifying rows and apply a current withdrawal exactly once. Verify the installed database version separately. The migration leaves every existing receipt intact.
+
+### Someone opens an old email after signing up again
+
+A fan gets the tour tee email on Monday. On Tuesday we erase the test contact. On Wednesday the fan signs up again with the same address. On Friday they open Monday’s email and click the shirt. The link should still take them to the shirt. Friday’s click belongs to neither the new contact nor its activity report.
+
+The [old message test](../src/lib/__tests__/local-old-message.test.ts) renders the original message in disposable CI and checks that its links work before erasure. It replays the open, product link and download after the new signup. The three original events must stay redacted. An old confirmation cannot confirm the new signup. The old footer and one-click links cannot change its permissions. Fresh links must still work. Turning off tracking leaves email permission in place, and repeated unsubscribes preserve the first withdrawal time. No mail leaves the runner.
+
+For SendGrid, check which identifiers came with the notification. The signed test rejects a new action that names the erased contact, including retries. A current withdrawal with only the campaign and email still applies to a matching signup. Those two fields alone cannot tell us which message the fan used.
+
+Keep permanent erasure paused. Review ambiguous receipts, changes to consent on the same contact and any copies already held by a provider. Record each remaining copy’s custodian, purpose, applicable retention decision, review date and verified outcome in the restricted case log. Include exports, event history, provider copies and backups.
 
 ## Before production
 

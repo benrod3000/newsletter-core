@@ -59,6 +59,9 @@ test.runIf(process.env.RC_LOCAL_ERASURE === "1")("signed retries after erasure l
 
   const obsolete = { ...late, subscriber_id: original, sg_event_id: randomUUID() };
   expect(await deliver([obsolete, late, late])).toMatchObject({ processed: 0, skipped: 3 });
+  // The action happened after the new signup, but the message names the erased recipient.
+  const oldMessage = { ...obsolete, timestamp: now, sg_event_id: randomUUID() };
+  expect(await deliver([oldMessage, oldMessage])).toMatchObject({ processed: 0, skipped: 2 });
   expect(await history()).toEqual(redacted);
   expect(await permission()).toEqual({ consent_email_marketing: true, suppressed: false });
 
