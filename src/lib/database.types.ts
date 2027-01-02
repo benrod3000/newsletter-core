@@ -1287,6 +1287,11 @@ export type Database = {
         Row: {
           created_at: string | null
           email: string
+          email_first_click_at: string | null
+          email_first_open_at: string | null
+          email_measurement: string | null
+          email_status: string | null
+          email_status_at: string | null
           id: string
           ip_address: string | null
           ip_context: Json | null
@@ -1305,6 +1310,11 @@ export type Database = {
         Insert: {
           created_at?: string | null
           email: string
+          email_first_click_at?: string | null
+          email_first_open_at?: string | null
+          email_measurement?: string | null
+          email_status?: string | null
+          email_status_at?: string | null
           id?: string
           ip_address?: string | null
           ip_context?: Json | null
@@ -1322,6 +1332,11 @@ export type Database = {
         Update: {
           created_at?: string | null
           email?: string
+          email_first_click_at?: string | null
+          email_first_open_at?: string | null
+          email_measurement?: string | null
+          email_status?: string | null
+          email_status_at?: string | null
           id?: string
           ip_address?: string | null
           ip_context?: Json | null
@@ -1804,6 +1819,10 @@ export type Database = {
         }
         Returns: string
       }
+      record_form_email_signal: {
+        Args: { p_kind: string; p_submission: string; p_subscriber: string }
+        Returns: string
+      }
       register_password_owner: {
         Args: {
           p_email: string
@@ -1858,6 +1877,7 @@ export type Database = {
         }[]
       }
       uuid_generate_v4: { Args: Record<PropertyKey, never>; Returns: string }
+      withdraw_email_tracking: { Args: { p_token: string }; Returns: boolean }
       wordpress_identity_action: {
         Args: { op: string; payload: Json }
         Returns: Json

@@ -81,12 +81,9 @@ export async function POST(req: NextRequest) {
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(token)) {
         return NextResponse.json({ error: "Invalid link." }, { status: 400 });
       }
-      const { data, error } = await getSupabaseClient().from("subscribers")
-        .update({ consent_analytics_tracking: false })
-        .eq("unsubscribe_token", token)
-        .select("id");
-      if (error || !Array.isArray(data) || data.length > 1) throw new Error("Tracking withdrawal failed");
-      if (data.length !== 1) return NextResponse.json({ error: "Invalid link." }, { status: 404 });
+      const { data, error } = await getSupabaseClient().rpc("withdraw_email_tracking", { p_token: token });
+      if (error || typeof data !== "boolean") throw new Error("Tracking withdrawal failed");
+      if (!data) return NextResponse.json({ error: "Invalid link." }, { status: 404 });
       return NextResponse.json({ tracking_disabled: true });
     }
     if (body.action !== undefined || typeof body.token !== "string" || body.tracking_token !== undefined) return NextResponse.json({ error: "Invalid action." }, { status: 400 });

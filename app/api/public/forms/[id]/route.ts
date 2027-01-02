@@ -49,7 +49,7 @@ export async function GET(
     // One string literal, not a concatenation: supabase-js infers the row type
     // from the literal, and splitting it across a `+` collapses the result to
     // GenericStringError.
-    .select("id, workspace_id, headline, description, download_url, button_text, success_message, placeholder, is_active, type, fields, styles, size, collect_location, subscribe_to_list")
+    .select("id, workspace_id, headline, description, download_url, asset_id, button_text, success_message, placeholder, is_active, type, fields, styles, size, collect_location, subscribe_to_list")
     .eq("id", id)
     .maybeSingle();
 
@@ -72,7 +72,7 @@ export async function GET(
   // download_url is withheld here on purpose - it is what the email address is
   // being exchanged for, so it must not be readable before signing up. The
   // submit endpoint returns it instead, once a submission succeeds.
-  const { download_url: _downloadUrl, workspace_id: workspaceId, ...safeWidget } = data;
+  const { download_url: download, asset_id: asset, workspace_id: workspaceId, ...safeWidget } = data;
 
   // Awaited rather than fired and forgotten. The previous floating fetch could
   // be cut short when the serverless function returned, so impressions recorded
@@ -89,5 +89,5 @@ export async function GET(
     logError(eventError, { route: "public.forms.get.impression", widgetId: id });
   }
 
-  return NextResponse.json({ widget: { ...safeWidget, sms_enabled: smsEnabled() } }, { status: 200, headers: CORS_HEADERS });
+  return NextResponse.json({ widget: { ...safeWidget, email_download: data.type === "lead_magnet" && !!(download || asset), sms_enabled: smsEnabled() } }, { status: 200, headers: CORS_HEADERS });
 }

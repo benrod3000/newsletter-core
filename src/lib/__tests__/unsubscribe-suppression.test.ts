@@ -56,7 +56,14 @@ const from = vi.fn((table: string) => {
   };
   return q;
 });
-vi.mock("@/lib/supabase", () => ({ getSupabaseClient: () => ({ from }) }));
+vi.mock("@/lib/supabase", () => ({ getSupabaseClient: () => ({ from,
+  rpc: async (name: string, { p_token }: { p_token: string }) => {
+    expect(name).toBe("withdraw_email_tracking");
+    const { data, error } = await from("subscribers").update({ consent_analytics_tracking: false })
+      .eq("unsubscribe_token", p_token).select("id");
+    return { data: data?.length === 1, error };
+  },
+}) }));
 vi.mock("@/lib/logger", () => ({ logError: vi.fn(), logInfo: vi.fn() }));
 const { POST } = await import("../../../app/api/unsubscribe/route");
 

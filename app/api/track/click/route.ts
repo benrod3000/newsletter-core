@@ -3,7 +3,7 @@ import { getSupabaseClient } from "@/lib/supabase";
 import { rateLimit } from "@/lib/rate-limit";
 import { getClientIp } from "@/lib/client-ip";
 import { isUuid } from "@/lib/route-params";
-import { trackedDestination, verifyTracking } from "@/lib/tracking-signature";
+import { isSubmissionId, trackedDestination, verifyTracking } from "@/lib/tracking-signature";
 import { trackingRecipient } from "@/lib/tracking-recipient";
 
 export async function GET(req: NextRequest) {
@@ -21,7 +21,11 @@ export async function GET(req: NextRequest) {
   const title = lead ? params.get("title") : null;
   const signature = params.get("sig");
   if (!subscriberId || !isUuid(subscriberId)) return redirect();
-  if (lead) {
+  const submission = params.get("f");
+  if (submission !== null) {
+    if (!lead || campaignId !== null || !isSubmissionId(submission) ||
+        !verifyTracking(signature, "form-download", submission, subscriberId, destination, title)) return redirect();
+  } else if (lead) {
     if (campaignId !== null || !verifyTracking(signature, "lead-magnet", null, subscriberId, destination, title)) return redirect();
   } else if (!campaignId || !isUuid(campaignId) ||
       !verifyTracking(signature, "campaign-click", campaignId, subscriberId, destination)) return redirect();
@@ -30,6 +34,14 @@ export async function GET(req: NextRequest) {
     const limit = await rateLimit("track-click:" + getClientIp(req), 50, 50, "closed");
     if (!limit.allowed) return redirect();
     const db = getSupabaseClient();
+    if (submission) {
+      const { data, error } = await db.rpc("record_form_email_signal", {
+        p_submission: submission, p_subscriber: subscriberId, p_kind: "click",
+      });
+      if (error) console.error("[track/click] Form signal unavailable");
+      // One-time permission never creates a general subscriber activity event.
+      if (error || data !== "contact_v1") return redirect();
+    }
     const recipient = await trackingRecipient(db, subscriberId, campaignId);
     if (!recipient) return redirect();
 
