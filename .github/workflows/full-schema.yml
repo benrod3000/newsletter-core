@@ -146,6 +146,7 @@ jobs:
           import json, os, subprocess
           config = json.loads(subprocess.check_output(['supabase','status','-o','json']))
           env = dict(os.environ, RC_LOCAL_ERASURE='1', SUPABASE_URL=config['API_URL'],
+                     SUPABASE_ANON_KEY=config['ANON_KEY'], SUPABASE_JWT_SECRET=config['JWT_SECRET'],
                      SUPABASE_SERVICE_ROLE_KEY=config['SERVICE_ROLE_KEY'])
           subprocess.run(['npm','test','--','src/lib/__tests__/local-late-webhook.test.ts',
                           'src/lib/__tests__/local-old-message.test.ts',

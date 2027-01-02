@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { NextRequest } from "next/server";
 import { expect, test, vi } from "vitest";
+import { createClientJWT } from "../jwt";
+import { GET as recent } from "../../../app/api/clients/[workspaceId]/widgets/[id]/email-history/route";
+import { GET as formConfig } from "../../../app/api/public/forms/[id]/route";
 import { getSupabaseClient } from "../supabase";
 import { POST as submit } from "../../../app/api/public/forms/[id]/submit/route";
 import { GET as open } from "../../../app/api/track/open/route";
@@ -27,6 +30,13 @@ test.runIf(process.env.RC_LOCAL_ERASURE === "1")("form email receipts isolate re
   await db.from("widgets").insert({ id: widget, workspace_id: ws, name: "Resume", slug: widget,
     type: "lead_magnet", download_url: url, is_active: true, subscribe_to_list: false, collect_location: false }).throwOnError();
   const endpoint = "https://example.invalid/api/public/forms/" + widget + "/submit";
+  const config = await formConfig(new NextRequest(endpoint.replace("/submit", "")),
+    { params: Promise.resolve({ id: widget }) });
+  expect(config.status).toBe(200);
+  const { widget: published } = await config.json();
+  expect(published.email_download).toBe(true);
+  expect(published).not.toHaveProperty("asset_id");
+  expect(published).not.toHaveProperty("download_url");
   transport.mockResolvedValue(true);
   async function request(attempt: string, measure: boolean) {
     const res = await submit(new NextRequest(endpoint, {
@@ -104,4 +114,44 @@ test.runIf(process.env.RC_LOCAL_ERASURE === "1")("form email receipts isolate re
   await request(randomUUID(), true);
   expect((await rows())[4]).toMatchObject({ email_status: "not_sent", email_measurement: "off" });
   expect(transport).toHaveBeenCalledTimes(4);
+
+  const owner = randomUUID(), viewer = randomUUID();
+  await db.from("workspace_users").insert([
+    { id: owner, workspace_id: ws, email: "owner@example.invalid", password_hash: "disabled", role: "owner", is_active: true },
+    { id: viewer, workspace_id: ws, email: "viewer@example.invalid", password_hash: "disabled", role: "viewer", is_active: true },
+  ]).throwOnError();
+  const report = (role: "owner" | "viewer", workspaceId: string = ws) => recent(
+    new NextRequest("https://example.invalid/api/clients/" + workspaceId + "/widgets/" + widget + "/email-history", {
+      headers: { Authorization: "Bearer " + createClientJWT(ws, role === "owner" ? owner : viewer, role + "@example.invalid", role) },
+    }), { params: Promise.resolve({ workspaceId, id: widget }) });
+  const response = await report("owner");
+  expect(response.status).toBe(200);
+  expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+  const { submissions } = await response.json();
+  expect(submissions).toHaveLength(5);
+  expect(submissions[3]).toMatchObject({ ...stopped[1], email: "fan@example.invalid" });
+  expect(Object.keys(submissions[3]).sort()).toEqual([...Object.keys(stopped[1]), "created_at", "email"].sort());
+  expect((await report("viewer")).status).toBe(403);
+  expect([401,403]).toContain((await report("owner", randomUUID())).status);
+  await db.from("subscribers").update({ email: "changed@example.invalid" }).eq("id", subscriber.id).throwOnError();
+  const changed = await report("owner");
+  expect(changed.status).toBe(200);
+  expect((await changed.json()).submissions).toEqual([]);
+
+  // A signup form uses the saved subscriber permission as well as the checkbox.
+  await db.from("widgets").update({ subscribe_to_list: true }).eq("id", widget).throwOnError();
+  const signup = async (extra: object = {}) => submit(new NextRequest(endpoint, {
+    method: "POST", headers: { "content-type": "application/json", host: "example.invalid" },
+    body: JSON.stringify({ email: "signup@example.invalid", attempt_id: randomUUID(),
+      permission_version: "capture-analytics-v1", displayed_subscription: true, analytics_consent: true, ...extra }),
+  }), { params: Promise.resolve({ id: widget }) });
+  expect((await signup({ download_measurement: "download-v1" })).status).toBe(409);
+  expect((await signup()).status).toBe(200);
+  const current = links(4);
+  await open(new NextRequest(current.pixel));
+  expect((await rows())[5]).toMatchObject({ email_measurement: "contact_v1", email_first_open_at: expect.any(String) });
+  await db.from("subscribers").update({ consent_analytics_tracking: false })
+    .eq("workspace_id", ws).eq("email", "signup@example.invalid").throwOnError();
+  expect((await click(new NextRequest(current.download))).headers.get("location")).toBe(url);
+  expect((await rows())[5].email_first_click_at).toBeNull();
 }, 30000);
